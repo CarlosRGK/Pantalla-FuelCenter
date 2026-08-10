@@ -7,21 +7,104 @@
     metaMinimaPorHora: 3000
   };
 
+  var CATEGORIAS = [
+    { id: "combustible", label: "Combustible", icon: "⛽" },
+    { id: "tag_peaje", label: "TAG / Peaje", icon: "🛣️" },
+    { id: "estacionamiento", label: "Estacionamiento", icon: "🅿️" },
+    { id: "lavado", label: "Lavado", icon: "🧽" },
+    { id: "alimentacion", label: "Alimentación", icon: "🍔" },
+    { id: "otro", label: "Otro", icon: "📦" }
+  ];
+
   var CLP = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP", maximumFractionDigits: 0 });
 
   var state = { data: loadData(), dashboardPeriod: "hoy" };
+  var liveTimer = null;
 
   // ---------- Storage ----------
+
+  function generateId() {
+    return "j_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+
+  function toIsoGuess(fecha, hora) {
+    try {
+      var d = new Date((fecha || todayStr()) + "T" + (hora || "00:00") + ":00");
+      if (isNaN(d.getTime())) throw new Error("invalid");
+      return d.toISOString();
+    } catch (e) {
+      return new Date().toISOString();
+    }
+  }
+
+  // Migra una jornada del modelo v1 (un solo registro con hora término, km
+  // final e ingresos ya incluidos) al modelo v2 (abierta/cerrada + bitácora
+  // de gastos). No se pierde ningún monto: cada gasto plano se convierte en
+  // un movimiento individual de la bitácora.
+  function migrateJornadaV1(j) {
+    var gastos = [];
+    function pushIfPositive(categoria, monto) {
+      var m = Number(monto) || 0;
+      if (m > 0) {
+        gastos.push({
+          id: generateId(),
+          ts: toIsoGuess(j.fecha, j.horaInicio),
+          categoria: categoria,
+          monto: m,
+          observacion: ""
+        });
+      }
+    }
+    pushIfPositive("combustible", j.combustible);
+    pushIfPositive("tag_peaje", j.tagPeajes);
+    pushIfPositive("otro", j.otrosGastos);
+
+    return {
+      id: j.id || generateId(),
+      estado: "cerrada",
+      fecha: j.fecha || todayStr(),
+      horaInicio: j.horaInicio || "00:00",
+      kmInicial: Number(j.kmInicial) || 0,
+      gastos: gastos,
+      horaFin: j.horaTermino || j.horaInicio || "00:00",
+      kmFinal: Number(j.kmFinal) || 0,
+      ingresoUber: Number(j.ingreso) || 0,
+      propinasOtros: 0,
+      observacionFinal: j.observaciones || ""
+    };
+  }
+
+  function normalizeJornadas(list) {
+    if (!Array.isArray(list)) return [];
+    var seenAbierta = false;
+    var result = [];
+    list.forEach(function (raw) {
+      if (!raw) return;
+      var j = raw.estado ? raw : migrateJornadaV1(raw);
+      if (!j.id) return;
+      if (j.estado === "abierta") {
+        if (seenAbierta) return; // salvaguarda: nunca más de una jornada abierta
+        seenAbierta = true;
+      }
+      if (!Array.isArray(j.gastos)) j.gastos = [];
+      result.push(j);
+    });
+    return result;
+  }
 
   function loadData() {
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return { jornadas: [], config: Object.assign({}, DEFAULT_CONFIG) };
       var parsed = JSON.parse(raw);
-      return {
-        jornadas: Array.isArray(parsed.jornadas) ? parsed.jornadas : [],
+      var rawList = Array.isArray(parsed.jornadas) ? parsed.jornadas : [];
+      var needsMigration = rawList.some(function (j) { return j && !j.estado; });
+      var data = {
+        jornadas: normalizeJornadas(rawList),
         config: Object.assign({}, DEFAULT_CONFIG, parsed.config || {})
       };
+      if (needsMigration) localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      return data;
     } catch (e) {
       return { jornadas: [], config: Object.assign({}, DEFAULT_CONFIG) };
     }
@@ -30,10 +113,6 @@
   function saveData(data) {
     state.data = data;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  }
-
-  function generateId() {
-    return "j_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   }
 
   // ---------- Date helpers ----------
@@ -47,6 +126,11 @@
 
   function todayStr() {
     return localDateStr(new Date());
+  }
+
+  function nowTimeStr() {
+    var d = new Date();
+    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
   }
 
   function weekRange(d) {
@@ -70,6 +154,15 @@
     }
   }
 
+  function fmtHoraTs(ts) {
+    try {
+      var d = new Date(ts);
+      return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    } catch (e) {
+      return "";
+    }
+  }
+
   // ---------- Calculations ----------
 
   function parseTimeToMinutes(t) {
@@ -85,6 +178,20 @@
     return diff / 60;
   }
 
+  function elapsedStr(fecha, horaInicio) {
+    try {
+      var start = new Date((fecha || todayStr()) + "T" + (horaInicio || "00:00") + ":00");
+      var diffMs = Date.now() - start.getTime();
+      if (isNaN(diffMs) || diffMs < 0) diffMs = 0;
+      var totalMin = Math.floor(diffMs / 60000);
+      var hh = Math.floor(totalMin / 60);
+      var mm = totalMin % 60;
+      return hh + "h " + mm + "m";
+    } catch (e) {
+      return "—";
+    }
+  }
+
   function semaforoFor(gananciaHora, config) {
     if (gananciaHora === null || gananciaHora === undefined) return "gris";
     if (gananciaHora < 0) return "rojo";
@@ -92,32 +199,38 @@
     return "verde";
   }
 
-  function computeJornada(j, config) {
-    var horas = computeHoras(j.horaInicio, j.horaTermino);
+  function gastosTotal(j) {
+    return (j.gastos || []).reduce(function (s, g) { return s + (Number(g.monto) || 0); }, 0);
+  }
+
+  // Solo se calcula rentabilidad para jornadas cerradas: recién ahí existen
+  // km final, hora de término e ingresos.
+  function computeJornadaCerrada(j, config) {
+    var horas = computeHoras(j.horaInicio, j.horaFin);
     var km = Math.max(0, (Number(j.kmFinal) || 0) - (Number(j.kmInicial) || 0));
-    var combustible = Number(j.combustible) || 0;
-    var tagPeajes = Number(j.tagPeajes) || 0;
-    var otrosGastos = Number(j.otrosGastos) || 0;
-    var ingreso = Number(j.ingreso) || 0;
-    var costosDirectos = combustible + tagPeajes + otrosGastos;
+    var totalGastos = gastosTotal(j);
+    var ingresoUber = Number(j.ingresoUber) || 0;
+    var propinasOtros = Number(j.propinasOtros) || 0;
+    var ingresoBruto = ingresoUber + propinasOtros;
     var costoDesgaste = km * (Number(config.costoDesgastePorKm) || 0);
-    var costoTotal = costosDirectos + costoDesgaste;
-    var gananciaNeta = ingreso - costoTotal;
+    var costoTotal = totalGastos + costoDesgaste;
+    var gananciaNeta = ingresoBruto - costoTotal;
     var gananciaHora = horas > 0 ? gananciaNeta / horas : null;
     var gananciaKm = km > 0 ? gananciaNeta / km : null;
-    var margen = ingreso > 0 ? (gananciaNeta / ingreso) * 100 : null;
+    var margen = ingresoBruto > 0 ? (gananciaNeta / ingresoBruto) * 100 : null;
     return {
-      horas: horas, km: km, costosDirectos: costosDirectos, costoDesgaste: costoDesgaste,
+      horas: horas, km: km, totalGastos: totalGastos, ingresoUber: ingresoUber,
+      propinasOtros: propinasOtros, ingresoBruto: ingresoBruto, costoDesgaste: costoDesgaste,
       costoTotal: costoTotal, gananciaNeta: gananciaNeta, gananciaHora: gananciaHora,
       gananciaKm: gananciaKm, margen: margen, semaforo: semaforoFor(gananciaHora, config)
     };
   }
 
-  function aggregate(jornadas, config) {
+  function aggregate(jornadasCerradasList, config) {
     var ingresos = 0, costos = 0, ganancia = 0, horas = 0, km = 0;
-    jornadas.forEach(function (j) {
-      var c = computeJornada(j, config);
-      ingresos += Number(j.ingreso) || 0;
+    jornadasCerradasList.forEach(function (j) {
+      var c = computeJornadaCerrada(j, config);
+      ingresos += c.ingresoBruto;
       costos += c.costoTotal;
       ganancia += c.gananciaNeta;
       horas += c.horas;
@@ -127,7 +240,7 @@
     var gananciaKm = km > 0 ? ganancia / km : null;
     return {
       ingresos: ingresos, costos: costos, ganancia: ganancia, horas: horas, km: km,
-      gananciaHora: gananciaHora, gananciaKm: gananciaKm, count: jornadas.length,
+      gananciaHora: gananciaHora, gananciaKm: gananciaKm, count: jornadasCerradasList.length,
       semaforo: semaforoFor(gananciaHora, config)
     };
   }
@@ -144,7 +257,7 @@
   }
   function fmtKm(km) {
     if (km === null || km === undefined) return "—";
-    return km.toFixed(1) + " km";
+    return Number(km).toFixed(1) + " km";
   }
   function fmtPerHora(n) { return n === null || n === undefined ? "—" : money(n) + "/h"; }
   function fmtPerKm(n) { return n === null || n === undefined ? "—" : money(n) + "/km"; }
@@ -161,6 +274,15 @@
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
+  function errorBox(errors) {
+    return '<div class="error-box">' + errors.map(escapeHtml).join("<br>") + "</div>";
+  }
+  function categoriaInfo(id) {
+    for (var i = 0; i < CATEGORIAS.length; i++) {
+      if (CATEGORIAS[i].id === id) return CATEGORIAS[i];
+    }
+    return { id: "otro", label: "Otro", icon: "📦" };
+  }
 
   // ---------- Toast ----------
 
@@ -175,36 +297,45 @@
 
   // ---------- Data helpers ----------
 
-  function sortedJornadas() {
-    return state.data.jornadas.slice().sort(function (a, b) {
-      var ka = (a.fecha || "") + (a.horaInicio || "");
-      var kb = (b.fecha || "") + (b.horaInicio || "");
-      return kb.localeCompare(ka);
-    });
+  function jornadasCerradas() {
+    return state.data.jornadas.filter(function (j) { return j.estado === "cerrada"; });
+  }
+
+  function getJornadaAbierta() {
+    return state.data.jornadas.find(function (j) { return j.estado === "abierta"; });
   }
 
   function findJornada(id) {
     return state.data.jornadas.find(function (j) { return j.id === id; });
   }
 
-  // ---------- Views: Dashboard ----------
+  function sortedJornadasCerradas() {
+    return jornadasCerradas().slice().sort(function (a, b) {
+      var ka = (a.fecha || "") + (a.horaInicio || "");
+      var kb = (b.fecha || "") + (b.horaInicio || "");
+      return kb.localeCompare(ka);
+    });
+  }
 
-  function filterForPeriod(period) {
-    var all = state.data.jornadas;
+  function filterForPeriod(period, list) {
     if (period === "hoy") {
       var t = todayStr();
-      return all.filter(function (j) { return j.fecha === t; });
+      return list.filter(function (j) { return j.fecha === t; });
     }
     if (period === "semana") {
       var range = weekRange(new Date());
-      return all.filter(function (j) { return j.fecha >= range[0] && j.fecha <= range[1]; });
+      return list.filter(function (j) { return j.fecha >= range[0] && j.fecha <= range[1]; });
     }
-    return all;
+    return list;
   }
 
+  // ---------- Views: Dashboard ----------
+
   function renderDashboard() {
+    var abierta = getJornadaAbierta();
+    var cerradas = jornadasCerradas();
     var period = state.dashboardPeriod;
-    var filtered = filterForPeriod(period);
+    var filtered = filterForPeriod(period, cerradas);
     var agg = aggregate(filtered, state.data.config);
     var periods = [["hoy", "Hoy"], ["semana", "Semana"], ["total", "Total"]];
 
@@ -212,32 +343,61 @@
       return '<button data-action="period" data-period="' + p[0] + '" class="' + (p[0] === period ? "active" : "") + '">' + p[1] + "</button>";
     }).join("");
 
-    if (state.data.jornadas.length === 0) {
-      return (
+    var topHtml = abierta ? renderOpenCard(abierta) : renderStartCta();
+
+    var statsHtml;
+    if (cerradas.length === 0) {
+      statsHtml = '<div class="card empty-state">Aún no hay jornadas cerradas.' +
+        (abierta ? "" : "<br>Toca <strong>INICIAR JORNADA</strong> para comenzar. 🚗") + "</div>";
+    } else {
+      var gananciaClass = agg.ganancia >= 0 ? "positive" : "negative";
+      statsHtml = (
         '<div class="period-tabs">' + tabsHtml + "</div>" +
-        '<div class="card empty-state">Aún no has registrado jornadas.<br>Toca <strong>Registrar</strong> para agregar la primera. 🚗</div>'
+        '<div class="card">' +
+          '<div class="section-title">Resumen — ' + (period === "hoy" ? "Hoy" : period === "semana" ? "Esta semana" : "Total acumulado") + "</div>" +
+          '<div class="stat-grid">' +
+            stat("Ingresos", money(agg.ingresos)) +
+            stat("Costos", money(agg.costos)) +
+            stat("Ganancia neta", money(agg.ganancia), gananciaClass, true) +
+            stat("Horas trabajadas", fmtHoras(agg.horas)) +
+            stat("Kilómetros", fmtKm(agg.km)) +
+            stat("Ganancia neta/hora", fmtPerHora(agg.gananciaHora)) +
+            stat("Ganancia neta/km", fmtPerKm(agg.gananciaKm)) +
+            stat("Jornadas cerradas", String(agg.count)) +
+          "</div>" +
+          (agg.gananciaHora !== null ?
+            '<div style="margin-top:12px;text-align:center;"><span class="' + badgeClass(agg.semaforo) + '">' + badgeText(agg.semaforo) + "</span></div>"
+            : "") +
+        "</div>"
       );
     }
 
-    var gananciaClass = agg.ganancia >= 0 ? "positive" : "negative";
+    return topHtml + statsHtml;
+  }
 
+  function renderOpenCard(j) {
+    var total = gastosTotal(j);
     return (
-      '<div class="period-tabs">' + tabsHtml + "</div>" +
-      '<div class="card">' +
-        '<div class="section-title">Resumen — ' + (period === "hoy" ? "Hoy" : period === "semana" ? "Esta semana" : "Total acumulado") + "</div>" +
-        '<div class="stat-grid">' +
-          stat("Ingresos", money(agg.ingresos)) +
-          stat("Costos", money(agg.costos)) +
-          stat("Ganancia neta", money(agg.ganancia), gananciaClass, true) +
-          stat("Horas trabajadas", fmtHoras(agg.horas)) +
-          stat("Kilómetros", fmtKm(agg.km)) +
-          stat("Ganancia neta/hora", fmtPerHora(agg.gananciaHora)) +
-          stat("Ganancia neta/km", fmtPerKm(agg.gananciaKm)) +
-          stat("Jornadas", String(agg.count)) +
+      '<div class="card open-card">' +
+        '<div class="open-badge">🟢 JORNADA EN CURSO</div>' +
+        '<div class="stat-grid" style="margin-top:10px;">' +
+          stat("Hora inicio", escapeHtml(j.horaInicio)) +
+          stat("Km inicial", fmtKm(j.kmInicial)) +
+          stat("Tiempo transcurrido", elapsedStr(j.fecha, j.horaInicio)) +
+          stat("Gastos acumulados", money(total)) +
         "</div>" +
-        (agg.gananciaHora !== null ?
-          '<div style="margin-top:12px;text-align:center;"><span class="' + badgeClass(agg.semaforo) + '">' + badgeText(agg.semaforo) + "</span></div>"
-          : "") +
+        '<button class="btn btn-primary btn-block" style="margin-top:12px;" data-action="ir-agregar-gasto">+ Agregar gasto</button>' +
+        '<button class="btn btn-secondary btn-block" style="margin-top:10px;" data-action="ir-bitacora">Ver bitácora (' + (j.gastos || []).length + ')</button>' +
+        '<button class="btn btn-cerrar btn-block" style="margin-top:10px;" data-action="ir-cerrar">CERRAR JORNADA</button>' +
+      "</div>"
+    );
+  }
+
+  function renderStartCta() {
+    return (
+      '<div class="card start-card">' +
+        '<div class="section-title">¿Vas a empezar a trabajar?</div>' +
+        '<button class="btn btn-primary" data-action="ir-iniciar">INICIAR JORNADA</button>' +
       "</div>"
     );
   }
@@ -260,15 +420,311 @@
     });
   }
 
+  // ---------- Views: Iniciar jornada ----------
+
+  function renderIniciar() {
+    var lastClosed = sortedJornadasCerradas()[0];
+    var prefillKm = lastClosed && lastClosed.kmFinal !== undefined ? lastClosed.kmFinal : "";
+    return (
+      '<form class="card" id="iniciar-form" novalidate>' +
+        '<div class="section-title">Iniciar jornada</div>' +
+        '<div id="iniciar-error"></div>' +
+        '<div class="field"><label>Fecha</label><div style="padding:10px 0;font-weight:700;">' + fmtFecha(todayStr()) + "</div></div>" +
+        '<div class="field"><label for="i-hora">Hora de inicio</label>' +
+          '<input type="time" id="i-hora" value="' + escapeHtml(nowTimeStr()) + '" required></div>' +
+        '<div class="field"><label for="i-km">Kilometraje inicial</label>' +
+          '<input type="number" inputmode="decimal" min="0" step="0.1" id="i-km" placeholder="0" value="' + escapeHtml(prefillKm) + '" required></div>' +
+        '<button type="submit" class="btn btn-primary">INICIAR JORNADA</button>' +
+      "</form>"
+    );
+  }
+
+  function attachIniciarEvents(root) {
+    var form = root.querySelector("#iniciar-form");
+    if (!form) return;
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      if (getJornadaAbierta()) { toast("Ya existe una jornada en curso."); location.hash = "#/jornada"; return; }
+
+      var errBox = document.getElementById("iniciar-error");
+      errBox.innerHTML = "";
+      var hora = document.getElementById("i-hora").value;
+      var km = document.getElementById("i-km").value;
+
+      var errors = [];
+      if (!hora) errors.push("Indica la hora de inicio.");
+      if (km === "" || Number(km) < 0) errors.push("Indica el kilometraje inicial.");
+      if (errors.length) { errBox.innerHTML = errorBox(errors); return; }
+
+      var data = state.data;
+      var j = {
+        id: generateId(), estado: "abierta", fecha: todayStr(),
+        horaInicio: hora, kmInicial: Number(km), gastos: []
+      };
+      data.jornadas.push(j);
+      saveData(data);
+      toast("Jornada iniciada ✅");
+      location.hash = "#/dashboard";
+    });
+  }
+
+  // ---------- Views: Jornada abierta (bitácora) ----------
+
+  function renderJornadaAbierta(j) {
+    var gastos = (j.gastos || []).slice().sort(function (a, b) { return (b.ts || "").localeCompare(a.ts || ""); });
+    var total = gastosTotal(j);
+    var listHtml = gastos.length
+      ? gastos.map(function (g) { return gastoItemHtml(g, true); }).join("")
+      : '<div class="card empty-state">Sin gastos registrados todavía.</div>';
+
+    return (
+      '<div class="card open-card">' +
+        '<div class="open-badge">🟢 JORNADA EN CURSO</div>' +
+        '<div class="stat-grid" style="margin-top:10px;">' +
+          stat("Hora inicio", escapeHtml(j.horaInicio)) +
+          stat("Km inicial", fmtKm(j.kmInicial)) +
+          stat("Tiempo transcurrido", elapsedStr(j.fecha, j.horaInicio)) +
+          stat("Total gastos", money(total)) +
+        "</div>" +
+      "</div>" +
+      '<button class="btn btn-primary btn-block" data-action="ir-agregar-gasto">+ Agregar gasto</button>' +
+      '<button class="btn btn-cerrar btn-block" style="margin-top:10px;margin-bottom:16px;" data-action="ir-cerrar">CERRAR JORNADA</button>' +
+      '<div class="section-title">Bitácora de gastos</div>' +
+      listHtml
+    );
+  }
+
+  function gastoItemHtml(g, editable) {
+    var info = categoriaInfo(g.categoria);
+    var action = editable ? ' data-action="editar-gasto" data-id="' + g.id + '"' : "";
+    return (
+      '<div class="jornada-item"' + action + '>' +
+        '<div class="left">' +
+          '<div class="fecha">' + info.icon + " " + escapeHtml(info.label) + "</div>" +
+          '<div class="sub">' + fmtHoraTs(g.ts) + (g.observacion ? " · " + escapeHtml(g.observacion) : "") + "</div>" +
+        "</div>" +
+        '<div class="right"><div class="ganancia">' + money(g.monto) + "</div></div>" +
+      "</div>"
+    );
+  }
+
+  // ---------- Views: Formulario de gasto ----------
+
+  function renderGastoForm(jornada, gastoId) {
+    var editing = !!gastoId;
+    var g = editing ? (jornada.gastos || []).find(function (x) { return x.id === gastoId; }) : null;
+    var selectedCat = editing && g ? g.categoria : "combustible";
+
+    var chipsHtml = CATEGORIAS.map(function (c) {
+      return '<button type="button" class="chip' + (c.id === selectedCat ? " selected" : "") + '" data-cat="' + c.id + '">' + c.icon + " " + escapeHtml(c.label) + "</button>";
+    }).join("");
+
+    return (
+      '<a class="back-link" data-action="volver-jornada">‹ Volver</a>' +
+      '<form class="card" id="gasto-form" novalidate>' +
+        '<div class="section-title">' + (editing ? "Editar gasto" : "Agregar gasto") + "</div>" +
+        '<div id="gasto-error"></div>' +
+        '<div class="field"><label>Categoría</label>' +
+          '<div class="chip-group" id="chip-group">' + chipsHtml + "</div>" +
+          '<input type="hidden" id="g-cat" value="' + escapeHtml(selectedCat) + '"></div>' +
+        '<div class="field"><label for="g-monto">Monto (CLP)</label>' +
+          '<input type="number" inputmode="numeric" min="0" step="1" id="g-monto" placeholder="0" value="' + (editing && g ? escapeHtml(g.monto) : "") + '" required></div>' +
+        '<div class="field"><label for="g-obs">Observación (opcional)</label>' +
+          '<input type="text" id="g-obs" placeholder="Ej: bencinera Shell" value="' + (editing && g ? escapeHtml(g.observacion || "") : "") + '"></div>' +
+        '<button type="submit" class="btn btn-primary">' + (editing ? "Guardar cambios" : "Agregar gasto") + "</button>" +
+        (editing ? '<button type="button" class="btn btn-danger btn-block" id="btn-eliminar-gasto" style="margin-top:10px;">Eliminar gasto</button>' : "") +
+      "</form>"
+    );
+  }
+
+  function attachGastoFormEvents(root, jornadaId, gastoId) {
+    var form = root.querySelector("#gasto-form");
+    if (!form) return;
+
+    var chipGroup = root.querySelector("#chip-group");
+    var catInput = root.querySelector("#g-cat");
+    if (chipGroup) {
+      chipGroup.addEventListener("click", function (ev) {
+        var chip = ev.target.closest(".chip");
+        if (!chip) return;
+        chipGroup.querySelectorAll(".chip").forEach(function (c) { c.classList.remove("selected"); });
+        chip.classList.add("selected");
+        catInput.value = chip.getAttribute("data-cat");
+      });
+    }
+
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var errBox = document.getElementById("gasto-error");
+      errBox.innerHTML = "";
+
+      var categoria = catInput.value;
+      var monto = document.getElementById("g-monto").value;
+      var obs = document.getElementById("g-obs").value.trim();
+
+      var errors = [];
+      if (!categoria) errors.push("Selecciona una categoría.");
+      if (monto === "" || Number(monto) <= 0) errors.push("Indica un monto mayor a 0.");
+      if (errors.length) { errBox.innerHTML = errorBox(errors); return; }
+
+      var data = state.data;
+      var jornada = data.jornadas.find(function (j) { return j.id === jornadaId; });
+      if (!jornada || jornada.estado !== "abierta") {
+        toast("La jornada ya no está abierta.");
+        location.hash = "#/dashboard";
+        return;
+      }
+
+      if (gastoId) {
+        var existing = jornada.gastos.find(function (x) { return x.id === gastoId; });
+        if (existing) {
+          existing.categoria = categoria;
+          existing.monto = Number(monto);
+          existing.observacion = obs;
+        }
+      } else {
+        jornada.gastos.push({
+          id: generateId(), ts: new Date().toISOString(),
+          categoria: categoria, monto: Number(monto), observacion: obs
+        });
+      }
+      saveData(data);
+      toast(gastoId ? "Gasto actualizado ✅" : "Gasto agregado ✅");
+      location.hash = "#/jornada";
+    });
+
+    var delBtn = root.querySelector("#btn-eliminar-gasto");
+    if (delBtn) {
+      delBtn.addEventListener("click", function () {
+        var ok = window.confirm("¿Eliminar este gasto?");
+        if (!ok) return;
+        var data = state.data;
+        var jornada = data.jornadas.find(function (j) { return j.id === jornadaId; });
+        if (jornada) {
+          jornada.gastos = jornada.gastos.filter(function (x) { return x.id !== gastoId; });
+          saveData(data);
+          toast("Gasto eliminado");
+        }
+        location.hash = "#/jornada";
+      });
+    }
+  }
+
+  // ---------- Views: Cerrar jornada (y editar cierre) ----------
+
+  function renderCerrarForm(j, editing) {
+    var horaFinDefault = editing ? j.horaFin : nowTimeStr();
+    var kmFinalDefault = editing ? j.kmFinal : "";
+    var ingresoDefault = editing ? j.ingresoUber : "";
+    var propinasDefault = editing ? (j.propinasOtros || 0) : "";
+    var obsDefault = editing ? (j.observacionFinal || "") : "";
+
+    var startFieldsHtml;
+    if (editing) {
+      startFieldsHtml =
+        '<div class="field-row">' +
+          '<div class="field"><label for="c-horaini">Hora inicio</label>' +
+            '<input type="time" id="c-horaini" value="' + escapeHtml(j.horaInicio) + '" required></div>' +
+          '<div class="field"><label for="c-kmini">Km inicial</label>' +
+            '<input type="number" inputmode="decimal" min="0" step="0.1" id="c-kmini" value="' + escapeHtml(j.kmInicial) + '" required></div>' +
+        "</div>";
+    } else {
+      startFieldsHtml =
+        '<div class="stat-grid" style="margin-bottom:14px;">' +
+          stat("Hora inicio", escapeHtml(j.horaInicio)) +
+          stat("Km inicial", fmtKm(j.kmInicial)) +
+        "</div>";
+    }
+
+    return (
+      '<a class="back-link" data-action="' + (editing ? "volver-detalle" : "volver-jornada") + '" data-id="' + j.id + '">‹ Volver</a>' +
+      '<form class="card" id="cerrar-form" novalidate>' +
+        '<div class="section-title">' + (editing ? "Editar cierre de jornada" : "Cerrar jornada") + "</div>" +
+        '<div id="cerrar-error"></div>' +
+        startFieldsHtml +
+        '<div class="field-row">' +
+          '<div class="field"><label for="c-horafin">Hora de término</label>' +
+            '<input type="time" id="c-horafin" value="' + escapeHtml(horaFinDefault) + '" required></div>' +
+          '<div class="field"><label for="c-kmfin">Km final</label>' +
+            '<input type="number" inputmode="decimal" min="0" step="0.1" id="c-kmfin" placeholder="0" value="' + escapeHtml(kmFinalDefault) + '" required></div>' +
+        "</div>" +
+        '<div class="field"><label for="c-ingreso">Ingreso Uber (CLP)</label>' +
+          '<input type="number" inputmode="numeric" min="0" step="1" id="c-ingreso" placeholder="0" value="' + escapeHtml(ingresoDefault) + '" required></div>' +
+        '<div class="field"><label for="c-propinas">Propinas / otros ingresos (CLP, opcional)</label>' +
+          '<input type="number" inputmode="numeric" min="0" step="1" id="c-propinas" placeholder="0" value="' + escapeHtml(propinasDefault) + '"></div>' +
+        '<div class="field"><label for="c-obs">Observación final (opcional)</label>' +
+          '<textarea id="c-obs" placeholder="Ej: jornada tranquila, poco tráfico...">' + escapeHtml(obsDefault) + "</textarea></div>" +
+        '<button type="submit" class="btn btn-cerrar btn-block">' + (editing ? "Guardar cambios" : "CONFIRMAR CIERRE") + "</button>" +
+      "</form>"
+    );
+  }
+
+  function attachCerrarFormEvents(root, jornadaId, editing) {
+    var form = root.querySelector("#cerrar-form");
+    if (!form) return;
+
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var errBox = document.getElementById("cerrar-error");
+      errBox.innerHTML = "";
+
+      var data = state.data;
+      var jornada = data.jornadas.find(function (j) { return j.id === jornadaId; });
+      if (!jornada) { toast("Jornada no encontrada."); location.hash = "#/historial"; return; }
+
+      var horaInicio = editing ? document.getElementById("c-horaini").value : jornada.horaInicio;
+      var kmInicial = editing ? document.getElementById("c-kmini").value : jornada.kmInicial;
+      var horaFin = document.getElementById("c-horafin").value;
+      var kmFinal = document.getElementById("c-kmfin").value;
+      var ingresoUber = document.getElementById("c-ingreso").value;
+      var propinasOtros = document.getElementById("c-propinas").value || 0;
+      var observacionFinal = document.getElementById("c-obs").value.trim();
+
+      var errors = [];
+      if (editing && !horaInicio) errors.push("Indica la hora de inicio.");
+      if (editing && (kmInicial === "" || Number(kmInicial) < 0)) errors.push("Indica el kilometraje inicial.");
+      if (!horaFin) errors.push("Indica la hora de término.");
+      if (kmFinal === "" || Number(kmFinal) < 0) errors.push("Indica el kilometraje final.");
+      if (ingresoUber === "" || Number(ingresoUber) < 0) errors.push("Indica el ingreso Uber (0 o más).");
+      if (kmFinal !== "" && Number(kmFinal) < Number(kmInicial)) {
+        errors.push("El kilometraje final no puede ser menor que el inicial.");
+      }
+
+      if (errors.length) {
+        errBox.innerHTML = errorBox(errors);
+        errBox.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+
+      if (!editing) {
+        var ok = window.confirm("¿Confirmas cerrar la jornada? No podrás seguir agregando gastos después de esto.");
+        if (!ok) return;
+      }
+
+      jornada.horaInicio = horaInicio;
+      jornada.kmInicial = Number(kmInicial);
+      jornada.horaFin = horaFin;
+      jornada.kmFinal = Number(kmFinal);
+      jornada.ingresoUber = Number(ingresoUber);
+      jornada.propinasOtros = Number(propinasOtros);
+      jornada.observacionFinal = observacionFinal;
+      jornada.estado = "cerrada";
+
+      saveData(data);
+      toast(editing ? "Jornada actualizada ✅" : "Jornada cerrada ✅");
+      location.hash = "#/detalle/" + jornada.id;
+    });
+  }
+
   // ---------- Views: Historial ----------
 
   function renderHistorial() {
-    var list = sortedJornadas();
+    var list = sortedJornadasCerradas();
     if (list.length === 0) {
-      return '<div class="card empty-state">Aún no hay jornadas registradas.</div>';
+      return '<div class="card empty-state">Aún no hay jornadas cerradas.</div>';
     }
     var items = list.map(function (j) {
-      var c = computeJornada(j, state.data.config);
+      var c = computeJornadaCerrada(j, state.data.config);
       var gananciaClass = c.gananciaNeta >= 0 ? "positive" : "negative";
       return (
         '<div class="jornada-item" data-action="ver-detalle" data-id="' + j.id + '">' +
@@ -293,8 +749,20 @@
     if (!j) {
       return '<a class="back-link" data-action="volver-historial">‹ Volver al historial</a><div class="card empty-state">Jornada no encontrada.</div>';
     }
-    var c = computeJornada(j, state.data.config);
+    if (j.estado === "abierta") {
+      return (
+        '<a class="back-link" data-action="volver-historial">‹ Volver al historial</a>' +
+        '<div class="card empty-state">Esta jornada todavía está en curso.<br>' +
+        '<button class="btn btn-primary" style="margin-top:14px;" data-action="ir-bitacora">Ver jornada en curso</button></div>'
+      );
+    }
+
+    var c = computeJornadaCerrada(j, state.data.config);
     var gananciaClass = c.gananciaNeta >= 0 ? "positive" : "negative";
+    var gastos = (j.gastos || []).slice().sort(function (a, b) { return (b.ts || "").localeCompare(a.ts || ""); });
+    var bitacoraHtml = gastos.length
+      ? gastos.map(function (g) { return gastoItemHtml(g, false); }).join("")
+      : '<div class="card empty-state">Sin gastos registrados.</div>';
 
     return (
       '<a class="back-link" data-action="volver-historial">‹ Volver al historial</a>' +
@@ -314,20 +782,21 @@
       '<div class="card">' +
         '<div class="section-title">Detalle</div>' +
         detailRow("Hora inicio", j.horaInicio) +
-        detailRow("Hora término", j.horaTermino) +
-        detailRow("Ingreso Uber", money(j.ingreso)) +
-        detailRow("Km inicial", j.kmInicial) +
-        detailRow("Km final", j.kmFinal) +
+        detailRow("Hora término", j.horaFin) +
+        detailRow("Km inicial", fmtKm(j.kmInicial)) +
+        detailRow("Km final", fmtKm(j.kmFinal)) +
         detailRow("Km recorridos", fmtKm(c.km)) +
-        detailRow("Combustible", money(j.combustible)) +
-        detailRow("TAG / peajes", money(j.tagPeajes)) +
-        detailRow("Otros gastos", money(j.otrosGastos)) +
-        detailRow("Costos directos", money(c.costosDirectos)) +
+        detailRow("Ingreso Uber", money(c.ingresoUber)) +
+        detailRow("Propinas / otros ingresos", money(c.propinasOtros)) +
+        detailRow("Ingreso bruto total", money(c.ingresoBruto)) +
+        detailRow("Total gastos (bitácora)", money(c.totalGastos)) +
         detailRow("Costo desgaste (" + money(state.data.config.costoDesgastePorKm) + "/km)", money(c.costoDesgaste)) +
         detailRow("Costo total", money(c.costoTotal)) +
-        (j.observaciones ? detailRow("Observaciones", escapeHtml(j.observaciones)) : "") +
+        (j.observacionFinal ? detailRow("Observación", escapeHtml(j.observacionFinal)) : "") +
       "</div>" +
-      '<div class="btn-row">' +
+      '<div class="section-title">Bitácora de gastos (' + gastos.length + ")</div>" +
+      bitacoraHtml +
+      '<div class="btn-row" style="margin-top:14px;">' +
         '<button class="btn btn-secondary" data-action="editar" data-id="' + j.id + '">Editar</button>' +
         '<button class="btn btn-danger" data-action="eliminar" data-id="' + j.id + '">Eliminar</button>' +
       "</div>"
@@ -336,134 +805,6 @@
 
   function detailRow(k, v) {
     return '<div class="detail-row"><div class="k">' + escapeHtml(k) + '</div><div class="v">' + v + "</div></div>";
-  }
-
-  // ---------- Views: Form (nueva / editar) ----------
-
-  function renderForm(editId) {
-    var editing = !!editId;
-    var j = editing ? findJornada(editId) : null;
-    if (editing && !j) {
-      return '<a class="back-link" data-action="volver-historial">‹ Volver al historial</a><div class="card empty-state">Jornada no encontrada.</div>';
-    }
-
-    var defaults = {
-      fecha: todayStr(),
-      horaInicio: "",
-      horaTermino: "",
-      ingreso: "",
-      kmInicial: "",
-      kmFinal: "",
-      combustible: "",
-      tagPeajes: "",
-      otrosGastos: "",
-      observaciones: ""
-    };
-
-    if (!editing) {
-      var prev = sortedJornadas()[0];
-      if (prev && prev.kmFinal !== undefined && prev.kmFinal !== "") {
-        defaults.kmInicial = prev.kmFinal;
-      }
-    }
-
-    var v = editing ? Object.assign({}, defaults, j) : defaults;
-
-    return (
-      '<a class="back-link" data-action="volver-historial">‹ Volver</a>' +
-      '<form class="card" id="jornada-form" novalidate>' +
-        '<div class="section-title">' + (editing ? "Editar jornada" : "Nueva jornada") + "</div>" +
-        '<div id="form-error"></div>' +
-        '<div class="field"><label for="f-fecha">Fecha</label>' +
-          '<input type="date" id="f-fecha" value="' + escapeHtml(v.fecha) + '" required></div>' +
-        '<div class="field-row">' +
-          '<div class="field"><label for="f-inicio">Hora inicio</label>' +
-            '<input type="time" id="f-inicio" value="' + escapeHtml(v.horaInicio) + '" required></div>' +
-          '<div class="field"><label for="f-termino">Hora término</label>' +
-            '<input type="time" id="f-termino" value="' + escapeHtml(v.horaTermino) + '" required></div>' +
-        "</div>" +
-        '<div class="field"><label for="f-ingreso">Ingreso recibido en Uber (CLP)</label>' +
-          '<input type="number" inputmode="numeric" min="0" step="1" id="f-ingreso" placeholder="0" value="' + escapeHtml(v.ingreso) + '" required></div>' +
-        '<div class="field-row">' +
-          '<div class="field"><label for="f-kmini">Km inicial</label>' +
-            '<input type="number" inputmode="decimal" min="0" step="0.1" id="f-kmini" placeholder="0" value="' + escapeHtml(v.kmInicial) + '" required></div>' +
-          '<div class="field"><label for="f-kmfin">Km final</label>' +
-            '<input type="number" inputmode="decimal" min="0" step="0.1" id="f-kmfin" placeholder="0" value="' + escapeHtml(v.kmFinal) + '" required></div>' +
-        "</div>" +
-        '<div class="field"><label for="f-combustible">Combustible (CLP)</label>' +
-          '<input type="number" inputmode="numeric" min="0" step="1" id="f-combustible" placeholder="0" value="' + escapeHtml(v.combustible) + '"></div>' +
-        '<div class="field"><label for="f-tag">TAG / peajes (CLP)</label>' +
-          '<input type="number" inputmode="numeric" min="0" step="1" id="f-tag" placeholder="0" value="' + escapeHtml(v.tagPeajes) + '"></div>' +
-        '<div class="field"><label for="f-otros">Otros gastos (CLP)</label>' +
-          '<input type="number" inputmode="numeric" min="0" step="1" id="f-otros" placeholder="0" value="' + escapeHtml(v.otrosGastos) + '"></div>' +
-        '<div class="field"><label for="f-obs">Observaciones (opcional)</label>' +
-          '<textarea id="f-obs" placeholder="Ej: mucho tráfico, evento en el centro...">' + escapeHtml(v.observaciones) + "</textarea></div>" +
-        '<button type="submit" class="btn btn-primary">' + (editing ? "Guardar cambios" : "Guardar jornada") + "</button>" +
-      "</form>"
-    );
-  }
-
-  function attachFormEvents(root, editId) {
-    var form = root.querySelector("#jornada-form");
-    if (!form) return;
-    form.addEventListener("submit", function (ev) {
-      ev.preventDefault();
-      var errBox = document.getElementById("form-error");
-      errBox.innerHTML = "";
-
-      var val = {
-        fecha: document.getElementById("f-fecha").value,
-        horaInicio: document.getElementById("f-inicio").value,
-        horaTermino: document.getElementById("f-termino").value,
-        ingreso: document.getElementById("f-ingreso").value,
-        kmInicial: document.getElementById("f-kmini").value,
-        kmFinal: document.getElementById("f-kmfin").value,
-        combustible: document.getElementById("f-combustible").value || 0,
-        tagPeajes: document.getElementById("f-tag").value || 0,
-        otrosGastos: document.getElementById("f-otros").value || 0,
-        observaciones: document.getElementById("f-obs").value.trim()
-      };
-
-      var errors = [];
-      if (!val.fecha) errors.push("La fecha es obligatoria.");
-      if (!val.horaInicio || !val.horaTermino) errors.push("Indica la hora de inicio y término.");
-      if (val.ingreso === "" || Number(val.ingreso) < 0) errors.push("Indica el ingreso recibido (0 o más).");
-      if (val.kmInicial === "" || Number(val.kmInicial) < 0) errors.push("Indica el kilometraje inicial.");
-      if (val.kmFinal === "" || Number(val.kmFinal) < 0) errors.push("Indica el kilometraje final.");
-      if (val.kmFinal !== "" && val.kmInicial !== "" && Number(val.kmFinal) < Number(val.kmInicial)) {
-        errors.push("El kilometraje final no puede ser menor que el inicial.");
-      }
-
-      if (errors.length) {
-        errBox.innerHTML = '<div class="card" style="border:1px solid #fecaca;background:#fef2f2;color:#991b1b;margin-bottom:14px;padding:12px;font-size:0.85rem;">' +
-          errors.map(escapeHtml).join("<br>") + "</div>";
-        errBox.scrollIntoView({ behavior: "smooth", block: "center" });
-        return;
-      }
-
-      val.ingreso = Number(val.ingreso);
-      val.kmInicial = Number(val.kmInicial);
-      val.kmFinal = Number(val.kmFinal);
-      val.combustible = Number(val.combustible);
-      val.tagPeajes = Number(val.tagPeajes);
-      val.otrosGastos = Number(val.otrosGastos);
-
-      var data = state.data;
-      var id;
-      if (editId) {
-        id = editId;
-        var idx = data.jornadas.findIndex(function (x) { return x.id === editId; });
-        val.id = id;
-        data.jornadas[idx] = val;
-      } else {
-        id = generateId();
-        val.id = id;
-        data.jornadas.push(val);
-      }
-      saveData(data);
-      toast(editId ? "Jornada actualizada ✅" : "Jornada guardada ✅");
-      location.hash = "#/detalle/" + id;
-    });
   }
 
   // ---------- Views: Config ----------
@@ -544,13 +885,14 @@
       try {
         var parsed = JSON.parse(e.target.result);
         if (!parsed || !Array.isArray(parsed.jornadas)) throw new Error("Formato inválido");
+        var normalized = normalizeJornadas(parsed.jornadas);
         var ok = window.confirm(
           "Esto reemplazará tus datos actuales (" + state.data.jornadas.length + " jornadas) por " +
-          parsed.jornadas.length + " jornadas del archivo. ¿Continuar?"
+          normalized.length + " jornadas del archivo. ¿Continuar?"
         );
         if (!ok) return;
         var merged = {
-          jornadas: parsed.jornadas,
+          jornadas: normalized,
           config: Object.assign({}, DEFAULT_CONFIG, parsed.config || {})
         };
         saveData(merged);
@@ -569,25 +911,70 @@
   function currentView() {
     var hash = location.hash.replace(/^#\/?/, "");
     var parts = hash.split("/").filter(Boolean);
-    return { view: parts[0] || "dashboard", param: parts[1] };
+    return { view: parts[0] || "dashboard", param: parts[1], param2: parts[2] };
   }
 
   function updateTabbarActive(view) {
-    var mapped = (view === "detalle" || view === "editar") ? "historial" : view;
+    var mapped =
+      (view === "detalle" || view === "editar") ? "historial" :
+      (view === "iniciar" || view === "jornada" || view === "gasto" || view === "cerrar") ? "action" :
+      view;
     document.querySelectorAll(".tab-btn").forEach(function (btn) {
-      btn.classList.toggle("active", btn.getAttribute("data-view") === mapped);
+      var isAction = btn.id === "tab-action";
+      var match = isAction ? mapped === "action" : btn.getAttribute("data-view") === mapped;
+      btn.classList.toggle("active", match);
     });
   }
 
-  function renderApp() {
+  function refreshActionTab() {
+    var btn = document.getElementById("tab-action");
+    if (!btn) return;
+    if (getJornadaAbierta()) {
+      btn.setAttribute("data-view", "gasto/nuevo");
+      btn.innerHTML = '<span class="tab-icon">💸</span><span class="tab-label">Gasto</span>';
+    } else {
+      btn.setAttribute("data-view", "iniciar");
+      btn.innerHTML = '<span class="tab-icon">▶️</span><span class="tab-label">Iniciar</span>';
+    }
+  }
+
+  function renderApp(opts) {
+    opts = opts || {};
     var r = currentView();
+    var abierta = getJornadaAbierta();
+
+    // Guards de navegación: mantienen el invariante "a lo más una jornada abierta"
+    // y evitan pantallas huérfanas si el usuario llega por un hash desactualizado.
+    if (r.view === "iniciar" && abierta) { location.hash = "#/jornada"; return; }
+    if ((r.view === "jornada" || r.view === "cerrar") && !abierta) { location.hash = "#/dashboard"; return; }
+    if (r.view === "gasto") {
+      if (!abierta) { location.hash = "#/dashboard"; return; }
+      if (r.param === "editar") {
+        var exists = (abierta.gastos || []).some(function (x) { return x.id === r.param2; });
+        if (!exists) { location.hash = "#/jornada"; return; }
+      } else if (r.param !== "nuevo") {
+        location.hash = "#/jornada"; return;
+      }
+    }
+
     updateTabbarActive(r.view);
+    refreshActionTab();
+
     var app = document.getElementById("app");
     var html = "";
     switch (r.view) {
       case "dashboard": html = renderDashboard(); break;
-      case "nueva": html = renderForm(null); break;
-      case "editar": html = renderForm(r.param); break;
+      case "iniciar": html = renderIniciar(); break;
+      case "jornada": html = renderJornadaAbierta(abierta); break;
+      case "gasto": html = renderGastoForm(abierta, r.param === "editar" ? r.param2 : null); break;
+      case "cerrar": html = renderCerrarForm(abierta, false); break;
+      case "editar": {
+        var jc = findJornada(r.param);
+        html = (jc && jc.estado === "cerrada")
+          ? renderCerrarForm(jc, true)
+          : '<a class="back-link" data-action="volver-historial">‹ Volver al historial</a><div class="card empty-state">Jornada no encontrada.</div>';
+        break;
+      }
       case "historial": html = renderHistorial(); break;
       case "detalle": html = renderDetalle(r.param); break;
       case "config": html = renderConfig(); break;
@@ -596,11 +983,16 @@
     app.innerHTML = html;
 
     if (r.view === "dashboard") attachDashboardEvents(app);
-    if (r.view === "nueva") attachFormEvents(app, null);
-    if (r.view === "editar") attachFormEvents(app, r.param);
+    if (r.view === "iniciar") attachIniciarEvents(app);
+    if (r.view === "gasto") attachGastoFormEvents(app, abierta.id, r.param === "editar" ? r.param2 : null);
+    if (r.view === "cerrar") attachCerrarFormEvents(app, abierta.id, false);
+    if (r.view === "editar") {
+      var jc2 = findJornada(r.param);
+      if (jc2 && jc2.estado === "cerrada") attachCerrarFormEvents(app, jc2.id, true);
+    }
     if (r.view === "config") attachConfigEvents(app);
 
-    window.scrollTo(0, 0);
+    if (!opts.preserveScroll) window.scrollTo(0, 0);
   }
 
   function attachGlobalEvents() {
@@ -618,6 +1010,13 @@
       if (action === "ver-detalle") location.hash = "#/detalle/" + id;
       else if (action === "editar") location.hash = "#/editar/" + id;
       else if (action === "volver-historial") location.hash = "#/historial";
+      else if (action === "ir-iniciar") location.hash = "#/iniciar";
+      else if (action === "ir-agregar-gasto") location.hash = "#/gasto/nuevo";
+      else if (action === "ir-bitacora") location.hash = "#/jornada";
+      else if (action === "ir-cerrar") location.hash = "#/cerrar";
+      else if (action === "volver-jornada") location.hash = "#/jornada";
+      else if (action === "volver-detalle") location.hash = "#/detalle/" + id;
+      else if (action === "editar-gasto") location.hash = "#/gasto/editar/" + id;
       else if (action === "eliminar") {
         var ok = window.confirm("¿Eliminar esta jornada? Esta acción no se puede deshacer.");
         if (ok) {
@@ -633,10 +1032,21 @@
     window.addEventListener("hashchange", renderApp);
   }
 
+  function ensureLiveTimer() {
+    if (liveTimer) return;
+    liveTimer = setInterval(function () {
+      var v = currentView().view;
+      if ((v === "dashboard" || v === "jornada") && getJornadaAbierta()) {
+        renderApp({ preserveScroll: true });
+      }
+    }, 60000);
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     attachGlobalEvents();
     if (!location.hash) location.hash = "#/dashboard";
     renderApp();
+    ensureLiveTimer();
 
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("sw.js").catch(function () {});

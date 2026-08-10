@@ -1,4 +1,4 @@
-const CACHE_NAME = "rutarentable-v1";
+const CACHE_NAME = "rutarentable-v2";
 const CORE_ASSETS = [
   "./",
   "index.html",
