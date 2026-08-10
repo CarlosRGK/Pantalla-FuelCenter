@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<title>RutaRentable</title>
+<meta name="description" content="Registra tus jornadas de conducción y descubre tu rentabilidad real por hora y por kilómetro.">
+<meta name="theme-color" content="#16a34a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="RutaRentable">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <h1>RutaRentable</h1>
+</header>
+
+<main id="app"></main>
+
+<nav class="tabbar" id="tabbar">
+  <button class="tab-btn" data-view="dashboard" aria-label="Dashboard">
+    <span class="tab-icon">📊</span><span class="tab-label">Inicio</span>
+  </button>
+  <button class="tab-btn" data-view="nueva" aria-label="Nueva jornada">
+    <span class="tab-icon">➕</span><span class="tab-label">Registrar</span>
+  </button>
+  <button class="tab-btn" data-view="historial" aria-label="Historial">
+    <span class="tab-icon">🗂️</span><span class="tab-label">Historial</span>
+  </button>
+  <button class="tab-btn" data-view="config" aria-label="Configuración">
+    <span class="tab-icon">⚙️</span><span class="tab-label">Ajustes</span>
+  </button>
+</nav>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
