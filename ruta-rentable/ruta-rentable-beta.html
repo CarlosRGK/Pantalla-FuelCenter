@@ -425,11 +425,62 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
 .report-link { display: inline-block; color: #156349; font-weight: 700; margin-top: 12px; }
 .report-warning { border-left: 4px solid #a46114; }
 .report-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.report-pie-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+  margin-top: 16px;
+}
+.report-pie {
+  width: 100%;
+  max-width: 230px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  justify-self: center;
+}
+#report-pie { cursor: pointer; }
+.report-pie-empty {
+  display: grid;
+  place-items: center;
+  background: #f2f5f3;
+  color: #47564e;
+  font-size: 0.9rem;
+}
+.report-pie-legend { display: grid; gap: 7px; }
+.report-pie-choice {
+  width: 100%;
+  min-height: 52px;
+  padding: 7px 9px;
+  border: 1px solid #e2e9e4;
+  border-inline-start: 5px solid var(--sector);
+  border-radius: 9px;
+  background: #f7faf8;
+  color: #172b25;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.report-pie-choice[aria-pressed="true"] { background: #eaf1ec; border-color: var(--sector); }
+.report-pie-choice:focus-visible { outline: 2px solid #172b25; outline-offset: 2px; }
+.report-pie-choice span { display: block; font-size: clamp(0.78rem, 3.2vw, 1rem); font-weight: 650; }
+.report-pie-choice strong { display: block; font-size: clamp(1.1rem, 4.7vw, 1.45rem); font-variant-numeric: tabular-nums; }
+.report-pie-detail {
+  margin-top: 16px;
+  padding: 12px;
+  border-inline-start: 4px solid var(--sector);
+  border-radius: 8px;
+  background: #f5f8f6;
+}
+.report-pie-detail h4 { margin: 0 0 6px; }
 @media print {
   .tabbar, button, .topbar, .report-link, .report-heading .field, #report-splits input,
   #report-splits label { display: none !important; }
   body, main { background: white !important; color: black !important; }
   #app { max-width: none; padding: 0; }
+  .report-pie-choice { display: block !important; }
+  .report-pie { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .monthly-report .card, .report-result { border: 1px solid #aaa; box-shadow: none; break-inside: avoid; }
   .report-result, .report-result h3, .report-result p, .report-month {
     background: white !important; color: black !important;
@@ -1441,7 +1492,8 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
 
     return {
       activity: activity, days: days.size, list: list, weekly: weekly, expenses: expenses,
-      hasReports: hasReports, status: status, result: result, resultRows: resultRows,
+      hasReports: hasReports, hasFullCoverage: hasFullCoverage, routeUber: uber, extras: extras,
+      status: status, result: result, resultRows: resultRows,
       coverage: coverage, missingDays: missingDays, basis: basis, comparison: comparison, expenseRows: expenseRows
     };
   }
@@ -1452,6 +1504,130 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
 
   function reportRows(rows) {
     return rows.map(function (row) { return detailRow(row[0], reportAmount(row[1])); }).join("");
+  }
+
+  function reportPieGroups(m) {
+    var w = m.weekly;
+    var incomeRows = m.hasFullCoverage
+      ? [["Tarifa neta", w.sums.tarifa], ["Otras ganancias de Uber", w.sums.otras],
+        ["Propinas incluidas en Uber", w.sums.extra], ["Ajustes de Uber", w.sums.ajuste]]
+      : [];
+    if (!m.hasFullCoverage && m.list.length) {
+      var fields = [
+        ["viajes", "Viajes"], ["incentivos", "Incentivos"],
+        ["propinas", "Propinas incluidas en Uber"], ["otros", "Otros ingresos de Uber"]
+      ];
+      var sums = {viajes: 0, incentivos: 0, propinas: 0, otros: 0};
+      var classified = 0;
+      m.list.forEach(function (j) {
+        var breakdown = j.uberDetalle;
+        var income = Number(j.ingresoUber) || 0;
+        if (!breakdown || !fields.every(function (entry) { return Number.isFinite(breakdown[entry[0]]); })) return;
+        if (fields.reduce(function (sum, entry) { return sum + breakdown[entry[0]]; }, 0) !== income) return;
+        fields.forEach(function (entry) { sums[entry[0]] += breakdown[entry[0]]; });
+        classified += income;
+      });
+      incomeRows = fields.filter(function (entry) { return sums[entry[0]] !== 0; })
+        .map(function (entry) { return [entry[1], sums[entry[0]]]; });
+      if (!incomeRows.length || m.routeUber !== classified) {
+        incomeRows.push(["Ingreso Uber sin desglose", m.routeUber - classified]);
+      }
+    }
+    if (incomeRows.length) incomeRows.push(["Propinas y otros ingresos externos", m.extras]);
+
+    var taxNote = m.hasReports ? m.coverage : "Carga una liquidación de Uber para ver la retención informada.";
+    if (m.hasReports && !m.hasFullCoverage) taxNote += " La retención cubre solo las liquidaciones disponibles.";
+
+    return [
+      {
+        label: "Ingresos", color: "#147557",
+        amount: incomeRows.length ? incomeRows.reduce(function (sum, row) { return sum + row[1]; }, 0) : null,
+        rows: incomeRows,
+        note: m.hasFullCoverage ? "Ganancias y ajustes antes de la retención."
+          : "Ingresos registrados en las jornadas de Ruta Rentable."
+      },
+      {
+        label: "Gastos", color: "#bb4d2e",
+        amount: m.list.length ? m.expenses : null,
+        rows: m.expenseRows,
+        note: "Gastos registrados en jornadas cerradas."
+      },
+      {
+        label: "Descuentos legales", color: "#514c9d",
+        amount: m.hasReports ? -w.sums.impuestos : null,
+        rows: m.hasReports ? [["Retención informada por Uber", -w.sums.impuestos]] : [],
+        note: taxNote,
+        partial: m.hasReports && !m.hasFullCoverage
+      }
+    ];
+  }
+
+  function reportPieSectors(groups) {
+    var total = groups.reduce(function (sum, group) { return sum + Math.abs(group.amount || 0); }, 0);
+    var angle = 0;
+    return groups.flatMap(function (group, index) {
+      var weight = Math.abs(group.amount || 0);
+      if (!weight) return [];
+      var end = angle + weight / total * 360;
+      var sector = { index: index, color: group.color, start: angle, end: end };
+      angle = end;
+      return [sector];
+    });
+  }
+
+  function renderReportPie(m) {
+    var groups = reportPieGroups(m);
+    var sectors = reportPieSectors(groups);
+    var colors = sectors.map(function (sector) {
+      return sector.color + " " + sector.start + "deg " + sector.end + "deg";
+    });
+    var fill = sectors.length === 1 ? sectors[0].color : "conic-gradient(" + colors.join(",") + ")";
+    var chart = sectors.length
+      ? '<div id="report-pie" class="report-pie" aria-hidden="true" style="background:' + fill + '"></div>'
+      : '<div class="report-pie report-pie-empty">Sin montos</div>';
+    return '<section class="card report-pie-card" aria-labelledby="report-pie-title">' +
+      '<h3 id="report-pie-title">Ingresos, gastos y descuentos</h3>' +
+      '<p class="hint">' + (sectors.length ? "Toca un sector o su monto para ver el desglose."
+        : "Selecciona una categoría para ver qué datos faltan.") + '</p>' +
+      '<div class="report-pie-layout">' + chart +
+        '<div class="report-pie-legend" role="group" aria-label="Desglose por categoría">' +
+        groups.map(function (group, index) {
+          return '<button type="button" class="report-pie-choice" data-pie-group="' + index +
+            '" aria-controls="report-pie-detail" aria-pressed="false" style="--sector:' + group.color + '">' +
+            '<span>' + group.label + '</span><strong>' + reportAmount(group.amount) + '</strong>' +
+            (group.partial ? '<small>Cobertura parcial</small>' : '') + '</button>';
+        }).join("") + '</div></div>' +
+      '<div class="report-pie-detail" id="report-pie-detail" aria-live="polite" hidden></div></section>';
+  }
+
+  function attachReportPie(root, m) {
+    var detail = root.querySelector("#report-pie-detail");
+    if (!detail) return;
+    var groups = reportPieGroups(m);
+    var sectors = reportPieSectors(groups);
+    var choices = Array.from(root.querySelectorAll("[data-pie-group]"));
+    function selectGroup(index) {
+      var group = groups[index];
+      choices.forEach(function (button, buttonIndex) {
+        button.setAttribute("aria-pressed", String(buttonIndex === index));
+      });
+      detail.innerHTML = '<h4>' + group.label + '</h4><p class="hint">' + group.note + '</p>' +
+        (group.rows.length ? reportRows(group.rows) : '<p class="hint">Sin partidas registradas.</p>');
+      detail.style.setProperty("--sector", group.color);
+      detail.hidden = false;
+    }
+    choices.forEach(function (button, index) {
+      button.onclick = function () { selectGroup(index); };
+    });
+    var pie = root.querySelector("#report-pie");
+    if (pie) pie.onclick = function (event) {
+      var rect = pie.getBoundingClientRect();
+      var x = event.clientX - rect.left - rect.width / 2;
+      var y = event.clientY - rect.top - rect.height / 2;
+      var degrees = (Math.atan2(x, -y) * 180 / Math.PI + 360) % 360;
+      var sector = sectors.find(function (part) { return degrees >= part.start && degrees < part.end; });
+      if (sector) selectGroup(sector.index);
+    };
   }
 
   function renderMonthly() {
@@ -1465,7 +1641,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
         escapeHtml(reportMonth) + '"></div></header>' +
       '<section class="report-result"><span class="report-month">' + escapeHtml(monthLabel) + '</span>' +
         '<h3>' + m.status + '</h3><strong class="report-amount">' + reportAmount(m.result) + '</strong>' +
-        '<p>' + m.basis + '</p>' + reportRows(m.resultRows) + '</section>' +
+        '<p>' + m.basis + '</p>' + reportRows(m.resultRows) + '</section>' + renderReportPie(m) +
       '<section class="card"><h3>Ruta Rentable y Uber</h3><p class="hint">' + m.coverage + '</p>' +
         (m.missingDays && m.hasReports ? '<p class="hint">Días sin liquidación aplicada: ' + m.missingDays + '</p>' : '') +
         reportRows(m.comparison) +
@@ -1495,6 +1671,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
   function attachMonthly(root) {
     var m = monthlyReport(reportMonth);
     var w = m.weekly;
+    attachReportPie(root, m);
     var splits = root.querySelector("#report-splits");
     if (splits) attachSplitControls(splits, reportMonth);
     var unusual = m.list.filter(function (j) {
