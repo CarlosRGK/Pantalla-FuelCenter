@@ -27,6 +27,9 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
 
+  const isBeta = event.request.mode === "navigate" &&
+    new URL(event.request.url).pathname.endsWith("/ruta-rentable-beta.html");
+
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const network = fetch(event.request)
@@ -38,7 +41,8 @@ self.addEventListener("fetch", (event) => {
           return response;
         })
         .catch(() => cached);
-      return cached || network;
+      // Check for beta updates online, while still allowing offline use.
+      return isBeta ? network : cached || network;
     })
   );
 });
