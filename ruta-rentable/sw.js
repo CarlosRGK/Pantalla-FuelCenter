@@ -38,7 +38,7 @@ self.addEventListener("fetch", (event) => {
             const clone = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           }
-          return response;
+          return isBeta && !response.ok && cached ? cached : response;
         })
         .catch(() => cached);
       // Check for beta updates online, while still allowing offline use.
