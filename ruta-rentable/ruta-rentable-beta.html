@@ -796,7 +796,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       );
     }
 
-    return topHtml + statsHtml + '<div class="card"><a class="btn btn-secondary btn-block" href="#/uber">Importar semana Uber</a><a class="btn btn-secondary btn-block" href="#/mensual">Informe mensual</a></div>';
+    return topHtml + statsHtml + '<div class="card"><button class="btn btn-primary btn-block" id="copy-nov">Copiar jornadas de noviembre 2026</button><p class="hint">Solo copia datos locales de la aplicación original; no los modifica.</p><a class="btn btn-secondary btn-block" href="#/uber">Importar semana Uber</a><a class="btn btn-secondary btn-block" href="#/mensual">Informe mensual</a></div>';
   }
 
   function renderOpenCard(j) {
@@ -836,6 +836,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
   }
 
   function attachDashboardEvents(root) {
+    var copy=root.querySelector("#copy-nov");if(copy)copy.onclick=copyNovember;
     root.querySelectorAll('[data-action="period"]').forEach(function (btn) {
       btn.addEventListener("click", function () {
         state.dashboardPeriod = btn.getAttribute("data-period");
@@ -1486,6 +1487,23 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       var save=document.createElement("button");save.className="btn btn-primary btn-block";save.textContent="Confirmar distribución manual";save.onclick=function(){var n=Number(input.value);if(input.value===""||!Number.isFinite(n)||n<0||n>100){toast("Indica un porcentaje entre 0 y 100");return;}var old=w.reparto;w.reparto={ratio:n/100};try{saveData(state.data);}catch(e){w.reparto=old;toast("No se pudo guardar");return;}renderApp();};card.appendChild(save);
       var reset=document.createElement("button");reset.className="btn btn-secondary btn-block";reset.textContent="Recalcular desde jornadas";reset.onclick=function(){var old=w.reparto;delete w.reparto;try{saveData(state.data);}catch(e){w.reparto=old;toast("No se pudo guardar");return;}renderApp();};card.appendChild(reset);box.appendChild(card);
     });
+  }
+
+  function copyNovember(){
+    try{
+      var raw=localStorage.getItem("rutarentable:data:v1");
+      if(!raw){alert("Safari no tiene acceso a los datos de la aplicación original en este contexto. Abre la Beta desde el mismo navegador o exporta el respaldo JSON desde la app original e impórtalo en Ajustes.");return;}
+      var source=JSON.parse(raw);
+      if(!Array.isArray(source.jornadas))throw Error("Formato inválido");
+      var list=normalizeJornadas(source.jornadas).filter(function(j){return j.fecha&&j.fecha.slice(0,7)==="2026-11"&&j.estado==="cerrada";});
+      var ids=new Set(state.data.jornadas.map(function(j){return j.id;}));
+      var fresh=list.filter(function(j){return !ids.has(j.id);});
+      if(!fresh.length){alert(list.length?"Las jornadas de noviembre ya están copiadas.":"No hay jornadas cerradas de noviembre en este navegador.");return;}
+      if(!confirm("Copiar "+fresh.length+" jornadas cerradas de noviembre a la Beta? Los datos originales se conservan."))return;
+      var next=Object.assign({},state.data,{jornadas:state.data.jornadas.concat(fresh)});
+      if(!state.data.jornadas.length)next.config=Object.assign({},DEFAULT_CONFIG,source.config||{});
+      localStorage.setItem(STORAGE_KEY,JSON.stringify(next));state.data=next;reportMonth="2026-11";toast(fresh.length+" jornadas copiadas");location.hash="#/mensual";
+    }catch(e){alert("No se pudo copiar: "+e.message);}
   }
 
   // ---------- Router ----------
