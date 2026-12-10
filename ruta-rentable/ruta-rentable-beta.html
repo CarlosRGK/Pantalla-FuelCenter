@@ -426,6 +426,11 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
 .report-warning { border-left: 4px solid #a46114; }
 .report-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
+.report-income-bridge summary {
+  margin: 12px 0 6px;
+  cursor: pointer;
+  text-decoration: underline;
+}
 .report-pie-card { scroll-margin-top: calc(56px + var(--safe-top)); }
 .report-chart-link { margin-top: 8px; }
 .report-pie-layout {
@@ -1464,14 +1469,20 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     var extras = activity.ingresos - uber;
     var uncoveredUber = uber - coveredUber;
     var hasActivity = hasReports || list.length > 0;
-    var result = hasActivity ? weekly.combined + uncoveredUber + extras - expenses : null;
-    var resultRows = [];
-    if (hasReports) resultRows.push(["Liquidación Uber + efectivo", weekly.combined]);
-    if (!hasFullCoverage && list.length) {
-      resultRows.push([hasReports ? "Jornadas sin liquidación Uber" : "Ingreso Uber anotado en Ruta Rentable", uncoveredUber]);
-    }
-    if (hasActivity) resultRows.push(["Propinas y otros ingresos externos", extras],
-      ["Gastos registrados", -expenses]);
+    var grossIncome = hasActivity ? weekly.sums.total + weekly.sums.ajuste + uncoveredUber + extras : null;
+    var result = hasActivity ? grossIncome + weekly.sums.impuestos - expenses : null;
+    var resultRows = hasActivity ? [
+      ["Ingresos antes de retención", grossIncome],
+      ["Retención informada por Uber", hasReports ? weekly.sums.impuestos : null],
+      ["Gastos registrados", -expenses]
+    ] : [];
+    var incomeBridge = hasReports ? [
+      ["Ganancias informadas por Uber", weekly.sums.total],
+      ["Ajustes de Uber", weekly.sums.ajuste],
+      ["Ingresos de jornadas sin liquidación", uncoveredUber]
+    ] : [["Ingresos anotados en Ruta Rentable", hasActivity ? uncoveredUber : null]];
+    if (hasActivity) incomeBridge.push(["Propinas y otros ingresos externos", extras],
+      ["Total antes de retención", grossIncome]);
     var comparison = [
       ["Uber anotado en Ruta Rentable (mes)", list.length ? uber : null],
       ["Ruta Rentable · fechas con liquidación", hasReports ? coveredUber : null],
@@ -1496,7 +1507,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     }).join(", ");
     var basis = "Carga las jornadas y liquidaciones del mes para calcular el cierre.";
     if (hasFullCoverage) basis = "Liquidaciones de Uber más ingresos externos, menos gastos registrados.";
-    else if (hasReports && list.length) basis = "Liquidaciones de Uber para las fechas cubiertas y jornadas de Ruta Rentable para las demás, menos gastos registrados.";
+    else if (hasReports && list.length) basis = "Usa las liquidaciones cargadas y los ingresos de jornadas que todavía no están cubiertas.";
     else if (hasReports) basis = "Resultado de las liquidaciones de Uber cargadas hasta ahora.";
     else if (list.length) basis = "Jornadas de Ruta Rentable menos gastos registrados. Las liquidaciones de Uber se incorporan al cargarlas.";
     if (hasReports && !list.length) basis += " Faltan las jornadas para verificar los gastos.";
@@ -1506,7 +1517,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     return {
       activity: activity, days: days.size, list: list, weekly: weekly, expenses: expenses,
       hasReports: hasReports, hasFullCoverage: hasFullCoverage, uncoveredUber: uncoveredUber, extras: extras,
-      status: status, result: result, resultRows: resultRows,
+      status: status, result: result, grossIncome: grossIncome, resultRows: resultRows, incomeBridge: incomeBridge,
       coverage: coverage, missingDays: missingDays, basis: basis, comparison: comparison, expenseRows: expenseRows
     };
   }
@@ -1557,11 +1568,10 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
 
     return [
       {
-        label: "Ingresos", color: "#147557",
-        amount: incomeRows.length ? incomeRows.reduce(function (sum, row) { return sum + row[1]; }, 0) : null,
-        rows: incomeRows,
-        note: m.hasReports ? "Ganancias y ajustes antes de la retención. Los días sin liquidación se toman de Ruta Rentable."
-          : "Ingresos registrados en las jornadas de Ruta Rentable."
+        label: "Lo que te queda", color: "#147557",
+        amount: m.result,
+        rows: incomeRows.length ? incomeRows.concat(m.resultRows, [[m.status, m.result]]) : [],
+        note: "Ingresos menos retención de Uber y gastos registrados."
       },
       {
         label: "Gastos", color: "#bb4d2e",
@@ -1580,10 +1590,11 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
   }
 
   function reportPieSectors(groups) {
-    var total = groups.reduce(function (sum, group) { return sum + Math.abs(group.amount || 0); }, 0);
+    if (groups.some(function (group) { return group.amount < 0; })) return [];
+    var total = groups.reduce(function (sum, group) { return sum + (group.amount || 0); }, 0);
     var angle = 0;
     return groups.flatMap(function (group, index) {
-      var weight = Math.abs(group.amount || 0);
+      var weight = group.amount || 0;
       if (!weight) return [];
       var end = angle + weight / total * 360;
       var sector = { index: index, color: group.color, start: angle, end: end };
@@ -1601,10 +1612,12 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     var fill = sectors.length === 1 ? sectors[0].color : "conic-gradient(" + colors.join(",") + ")";
     var chart = sectors.length
       ? '<div id="report-pie" class="report-pie" aria-hidden="true" style="background:' + fill + '"></div>'
-      : '<div class="report-pie report-pie-empty">Sin montos</div>';
+      : '<div class="report-pie report-pie-empty">' + (m.grossIncome === null ? "Sin montos" : "Ver desglose") + '</div>';
     return '<section class="card report-pie-card" id="report-pie-card" aria-labelledby="report-pie-title">' +
-      '<h3 id="report-pie-title">Ingresos, gastos y descuentos</h3>' +
+      '<h3 id="report-pie-title">Cómo se reparten tus ingresos</h3>' +
+      (m.grossIncome === null ? '' : detailRow("Ingreso total antes de retención", reportAmount(m.grossIncome))) +
       '<p class="hint">' + (sectors.length ? "Toca un sector o su monto para ver el desglose."
+        : m.grossIncome !== null ? "Selecciona un monto para ver el desglose del mes."
         : "El gráfico aparece cuando hay montos registrados para el mes seleccionado.") + '</p>' +
       '<div class="report-pie-layout">' + chart +
         '<div class="report-pie-legend" role="group" aria-label="Desglose por categoría">' +
@@ -1658,7 +1671,10 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
         escapeHtml(reportMonth) + '"></div><button type="button" class="btn btn-secondary report-chart-link" id="rr-show-pie">Ver gráfico circular</button></header>' +
       '<section class="report-result"><span class="report-month">' + escapeHtml(monthLabel) + '</span>' +
         '<h3>' + m.status + '</h3><strong class="report-amount">' + reportAmount(m.result) + '</strong>' +
-        '<p>' + m.basis + '</p>' + reportRows(m.resultRows) + '</section>' + renderReportPie(m) +
+        '<p>' + m.basis + '</p>' + reportRows(m.resultRows) +
+        (m.result === null ? '' : '<details class="report-income-bridge"><summary>Ver de dónde salen los ingresos</summary>' +
+          reportRows(m.incomeBridge) + '</details><p>' + m.coverage + '</p>') +
+        '</section>' + renderReportPie(m) +
       '<section class="card"><h3>Ruta Rentable y Uber</h3><p class="hint">' + m.coverage + '</p>' +
         (m.missingDays && m.hasReports ? '<p class="hint">Días sin liquidación aplicada: ' + m.missingDays + '</p>' : '') +
         reportRows(m.comparison) +
@@ -1713,7 +1729,8 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     };
     root.querySelector("#rr-csv").onclick = function () {
       var rows = [["Concepto", "Valor"], ["Mes", reportMonth], [m.status, m.result], ["Base del cierre", m.basis]]
-        .concat(m.resultRows, [["Cobertura de liquidaciones", m.coverage]], m.comparison,
+        .concat(m.resultRows, [["Origen de los ingresos", ""]], m.incomeBridge,
+          [["Cobertura de liquidaciones", m.coverage]], m.comparison,
           [["Gastos de Ruta Rentable", ""]], m.expenseRows, [
             ["Total de gastos registrados", m.expenses], ["Días trabajados", m.days],
             ["Horas", m.activity.horas], ["Km", m.activity.km]
