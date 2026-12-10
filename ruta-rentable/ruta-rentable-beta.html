@@ -431,7 +431,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
   cursor: pointer;
   text-decoration: underline;
 }
-.report-pie-card { scroll-margin-top: calc(56px + var(--safe-top)); }
+.report-pie-card, #rr-no-activity-panel { scroll-margin-top: calc(56px + var(--safe-top)); }
 .report-chart-link { margin-top: 8px; }
 .report-pie-layout {
   display: grid;
@@ -2131,6 +2131,13 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     if (!opts.preserveScroll) window.scrollTo(0, 0);
     if (!opts.preserveScroll && r.view === "mensual" && r.param === "grafico") {
       app.querySelector("#report-pie-card").scrollIntoView({ block: "start" });
+    }
+    if (r.view === "mensual" && r.param === "cierre") {
+      var panel = app.querySelector("#rr-no-activity-panel");
+      if (panel) {
+        panel.open = true;
+        if (!opts.preserveScroll) panel.scrollIntoView({ block: "start" });
+      }
     }
   }
 
