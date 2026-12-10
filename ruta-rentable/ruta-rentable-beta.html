@@ -1121,6 +1121,8 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
         return;
       }
 
+      if (!Number.isFinite(Number(ingresoUber)) || !Number.isFinite(Number(propinasOtros)) || Number(propinasOtros)<0) { errBox.innerHTML=errorBox(["Revisa los montos ingresados."]); return; }
+      if (Number(ingresoUber)+Number(propinasOtros)>150000 && !window.confirm("ALERTA: ingreso elevado de "+money(Number(ingresoUber)+Number(propinasOtros))+". Supera $150.000 por jornada. Verifica que no hayas agregado un cero. ¿Confirmas que es correcto?")) return;
       if (!editing) {
         var ok = window.confirm("¿Confirmas cerrar la jornada? No podrás seguir agregando gastos después de esto.");
         if (!ok) return;
@@ -1357,6 +1359,9 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
   }
   function attachMonthly(root){
     var w=weeklySummary(reportMonth), box=document.createElement("div");box.className="card";box.innerHTML='<div class="section-title">Liquidaciones Uber semanales</div><p class="hint">'+w.full+' semanas completas; '+w.partial+' semanas cruzan meses: '+w.estimated+' estimadas, '+w.manual+' manuales, '+w.pending+' pendientes. Los montos pendientes no se incluyen. El efectivo se muestra positivo cuando fue recibido. El total combinado ya incluye el efectivo y no se suma nuevamente a las ganancias Uber ni a las jornadas.</p>'+w.rows.map(function(r){return r[0]==="Total combinado: liquidación + efectivo"?stat(r[0],money(r[1]),r[1]>=0?"positive":"negative",true):detailRow(r[0],money(r[1]));}).join("");root.appendChild(box);attachSplitControls(box,reportMonth);
+    var unusual=jornadasCerradas().filter(function(j){return j.fecha.slice(0,7)===reportMonth && (Number(j.ingresoUber)||0)+(Number(j.propinasOtros)||0)>150000;});
+    if(unusual.length){var warning=document.createElement("div");warning.className="card";warning.style.border="2px solid #b7791f";warning.innerHTML='<div class="section-title">⚠️ Ingresos elevados: revisar</div><p>Jornadas superiores a $150.000. No se modifican automáticamente y siguen incluidas en el informe.</p>'+unusual.map(function(j){return detailRow(j.fecha,money((Number(j.ingresoUber)||0)+(Number(j.propinasOtros)||0)))+'<button type="button" class="btn btn-secondary btn-block" data-action="editar" data-id="'+escapeHtml(j.id)+'">Revisar jornada</button>';}).join("");root.insertBefore(warning,root.firstChild);}
+
     root.querySelector("#rr-month").onchange=function(){if(this.value){reportMonth=this.value;renderApp();}};
     root.querySelector("#rr-csv").onclick=function(){
       var m=monthlyReport(reportMonth),rows=[["Concepto","CLP"],].concat(m.rows,[["Días",m.days],["Horas",m.a.horas],["Km",m.a.km],["Neto por hora",m.a.gananciaHora],["Neto por km",m.a.gananciaKm]]);
