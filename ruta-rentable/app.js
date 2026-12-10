@@ -372,7 +372,7 @@
       );
     }
 
-    return topHtml + statsHtml;
+    return topHtml + statsHtml + '<div class="card"><a class="btn btn-secondary btn-block" href="#/uber">Conciliar captura Uber</a><a class="btn btn-secondary btn-block" href="#/mensual">Informe mensual</a></div>';
   }
 
   function renderOpenCard(j) {
@@ -906,6 +906,60 @@
     reader.readAsText(file);
   }
 
+
+  // Informe mensual: los subtotales Uber son informativos y nunca se suman dos veces.
+  var reportMonth = todayStr().slice(0,7);
+  function monthlyReport(month) {
+    var list = jornadasCerradas().filter(function(j){return j.fecha.slice(0,7)===month;});
+    var a = aggregate(list,state.data.config), categories={}, uber=0, extras=0, wear=0, breakdown={viajes:0,incentivos:0,propinas:0,otros:0}, classified=0, days={};
+    list.forEach(function(j){
+      var c=computeJornadaCerrada(j,state.data.config); uber+=c.ingresoUber; extras+=c.propinasOtros; wear+=c.costoDesgaste; days[j.fecha]=true;
+      (j.gastos||[]).forEach(function(g){var k=g.categoria||"otro"; categories[k]=(categories[k]||0)+(Number(g.monto)||0);});
+      var b=j.uberDetalle;
+      if(b && ["viajes","incentivos","propinas","otros"].every(function(k){return Number.isFinite(b[k]);}) && Object.keys(breakdown).reduce(function(n,k){return n+b[k];},0)===c.ingresoUber){
+        Object.keys(breakdown).forEach(function(k){breakdown[k]+=b[k];}); classified+=c.ingresoUber;
+      }
+    });
+    var rows=[["Ingreso Uber registrado",uber],["Viajes identificados",breakdown.viajes],["Incentivos identificados",breakdown.incentivos],["Propinas incluidas en Uber",breakdown.propinas],["Otros ingresos incluidos en Uber",breakdown.otros],["Uber sin desglose",uber-classified],["Propinas / otros externos",extras],["Total ingresos",a.ingresos]];
+    CATEGORIAS.forEach(function(k){rows.push([k.label,categories[k.id]||0]);});
+    Object.keys(categories).filter(function(k){return !CATEGORIAS.some(function(c){return c.id===k;});}).forEach(function(k){rows.push([k,categories[k]]);});
+    rows.push(["Gastos efectivos",a.costos-wear],["Resultado efectivo",a.ingresos-a.costos+wear],["Desgaste estimado (incluye mantención, neumáticos y depreciación)",wear],["Resultado neto estimado",a.ganancia]);
+    return {rows:rows,a:a,days:Object.keys(days).length};
+  }
+  function renderMonthly(){
+    var m=monthlyReport(reportMonth);
+    return '<div class="card"><div class="section-title">Informe mensual</div><div class="field"><label for="rr-month">Mes</label><input type="month" id="rr-month" value="'+escapeHtml(reportMonth)+'"></div><p class="hint">Solo jornadas cerradas. Los subtotales Uber ya están incluidos en el total. Desgaste calculado con el parámetro actual.</p>'+m.rows.map(function(r){return detailRow(r[0],money(r[1]));}).join("")+detailRow("Días trabajados",String(m.days))+detailRow("Horas",fmtHoras(m.a.horas))+detailRow("Kilómetros",fmtKm(m.a.km))+detailRow("Neto por hora",fmtPerHora(m.a.gananciaHora))+detailRow("Neto por km",fmtPerKm(m.a.gananciaKm))+'<button class="btn btn-secondary btn-block" id="rr-csv">Exportar CSV (Excel)</button><button class="btn btn-secondary btn-block" id="rr-print">Imprimir / guardar PDF</button></div>';
+  }
+  function attachMonthly(root){
+    root.querySelector("#rr-month").onchange=function(){if(this.value){reportMonth=this.value;renderApp();}};
+    root.querySelector("#rr-csv").onclick=function(){
+      var m=monthlyReport(reportMonth),rows=[["Concepto","CLP"],].concat(m.rows,[["Días",m.days],["Horas",m.a.horas],["Km",m.a.km],["Neto por hora",m.a.gananciaHora],["Neto por km",m.a.gananciaKm]]);
+      var csv="\uFEFF"+rows.map(function(r){return r.map(function(v){return '"'+String(v==null?"":v).replace(/"/g,'""')+'"';}).join(";");}).join("\r\n");
+      var url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"})),a=document.createElement("a");a.href=url;a.download="RutaRentable-"+reportMonth+".csv";document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(url);},1000);
+    };
+    root.querySelector("#rr-print").onclick=function(){window.print();};
+  }
+  function renderUberImport(){
+    var list=jornadasCerradas().slice().sort(function(a,b){return b.fecha.localeCompare(a.fecha);});
+    return '<form class="card" id="rr-uber-form"><div class="section-title">Conciliar captura Uber</div><p class="hint">Selecciona una captura diaria y una jornada cerrada. Los importes reemplazan el ingreso Uber de esa jornada, nunca se agregan al total anterior. No uses capturas semanales como si fueran diarias.</p><div class="field"><label>Captura de pantalla</label><input id="rr-photo" type="file" accept="image/*"></div><img id="rr-preview" alt="Vista previa" style="display:none;max-width:100%;max-height:350px;object-fit:contain"><div class="field"><label>Jornada</label><select id="rr-jornada" required><option value="">Seleccionar</option>'+list.map(function(j){return '<option value="'+escapeHtml(j.id)+'">'+escapeHtml(j.fecha+" "+j.horaInicio+" · "+money(j.ingresoUber))+'</option>';}).join("")+'</select></div><p class="hint">Transcribe los montos desde la imagen. En iPhone también puedes usar Texto en vivo de Fotos para copiar los números. Si no hay desglose, registra el importe en Otros y no inventes conceptos.</p>'+[["viajes","Viajes"],["incentivos","Incentivos"],["propinas","Propinas incluidas en Uber"],["otros","Otros"]].map(function(k){return '<div class="field"><label for="rr-'+k[0]+'">'+k[1]+'</label><input id="rr-'+k[0]+'" type="number" inputmode="numeric" min="0" step="1" value="0" required></div>';}).join("")+'<div class="field"><label>Total informado por Uber (CLP)</label><input id="rr-total" type="number" inputmode="numeric" min="0" step="1" required></div><button class="btn btn-primary" type="submit">Validar y reemplazar ingreso</button></form>';
+  }
+  function attachUberImport(root){
+    var form=root.querySelector("#rr-uber-form"),photo=root.querySelector("#rr-photo"),preview=root.querySelector("#rr-preview");
+    var file=null, previewUrl=null;
+    photo.onchange=function(){file=this.files[0]||null;if(previewUrl)URL.revokeObjectURL(previewUrl);if(file){previewUrl=URL.createObjectURL(file);preview.src=previewUrl;preview.style.display="block";}else{preview.removeAttribute("src");preview.style.display="none";}};
+    form.onsubmit=function(ev){
+      ev.preventDefault();var j=findJornada(root.querySelector("#rr-jornada").value);if(!j||j.estado!=="cerrada"){toast("Selecciona una jornada cerrada");return;}
+      var b={},total=Number(root.querySelector("#rr-total").value);
+      ["viajes","incentivos","propinas","otros"].forEach(function(k){b[k]=Number(root.querySelector("#rr-"+k).value);});
+      if(Object.keys(b).some(function(k){return !Number.isSafeInteger(b[k])||b[k]<0;})||!Number.isSafeInteger(total)||total<0||Object.keys(b).reduce(function(n,k){return n+b[k];},0)!==total){toast("El desglose debe coincidir con el total Uber");return;}
+      if(!confirm("Reemplazar ingreso Uber de "+j.fecha+" de "+money(j.ingresoUber)+" a "+money(total)+"? Revisa que las propinas externas no estén duplicadas."))return;
+      var old=j.ingresoUber,oldDetail=j.uberDetalle;
+      j.ingresoUber=total;j.uberDetalle=b;
+      try{saveData(state.data);}catch(e){j.ingresoUber=old;j.uberDetalle=oldDetail;toast("No se pudo guardar");return;}
+      if(previewUrl)URL.revokeObjectURL(previewUrl);toast("Ingreso conciliado");location.hash="#/mensual";
+    };
+  }
+
   // ---------- Router ----------
 
   function currentView() {
@@ -978,6 +1032,8 @@
       case "historial": html = renderHistorial(); break;
       case "detalle": html = renderDetalle(r.param); break;
       case "config": html = renderConfig(); break;
+      case "mensual": html = renderMonthly(); break;
+      case "uber": html = renderUberImport(); break;
       default: html = renderDashboard();
     }
     app.innerHTML = html;
@@ -991,6 +1047,8 @@
       if (jc2 && jc2.estado === "cerrada") attachCerrarFormEvents(app, jc2.id, true);
     }
     if (r.view === "config") attachConfigEvents(app);
+    if (r.view === "mensual") attachMonthly(app);
+    if (r.view === "uber") attachUberImport(app);
 
     if (!opts.preserveScroll) window.scrollTo(0, 0);
   }
