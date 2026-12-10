@@ -1356,7 +1356,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     return '<div class="card"><div class="section-title">Informe mensual</div><div class="field"><label for="rr-month">Mes</label><input type="month" id="rr-month" value="'+escapeHtml(reportMonth)+'"></div><p class="hint">Solo jornadas cerradas. Los subtotales Uber ya están incluidos en el total. Desgaste calculado con el parámetro actual.</p>'+m.rows.map(function(r){return detailRow(r[0],money(r[1]));}).join("")+detailRow("Días trabajados",String(m.days))+detailRow("Horas",fmtHoras(m.a.horas))+detailRow("Kilómetros",fmtKm(m.a.km))+detailRow("Neto por hora",fmtPerHora(m.a.gananciaHora))+detailRow("Neto por km",fmtPerKm(m.a.gananciaKm))+'<button class="btn btn-secondary btn-block" id="rr-csv">Exportar CSV (Excel)</button><button class="btn btn-secondary btn-block" id="rr-print">Imprimir / guardar PDF</button></div>';
   }
   function attachMonthly(root){
-    var w=weeklySummary(reportMonth), box=document.createElement("div");box.className="card";box.innerHTML='<div class="section-title">Liquidaciones Uber semanales</div><p class="hint">'+w.full+' semanas completas; '+w.partial+' semanas cruzan meses: '+w.estimated+' estimadas, '+w.manual+' manuales, '+w.pending+' pendientes. Los montos pendientes no se incluyen. Estos importes no se suman a las jornadas.</p>'+w.rows.map(function(r){return detailRow(r[0],money(r[1]));}).join("");root.appendChild(box);attachSplitControls(box,reportMonth);
+    var w=weeklySummary(reportMonth), box=document.createElement("div");box.className="card";box.innerHTML='<div class="section-title">Liquidaciones Uber semanales</div><p class="hint">'+w.full+' semanas completas; '+w.partial+' semanas cruzan meses: '+w.estimated+' estimadas, '+w.manual+' manuales, '+w.pending+' pendientes. Los montos pendientes no se incluyen. El efectivo se muestra positivo cuando fue recibido. El total combinado ya incluye el efectivo y no se suma nuevamente a las ganancias Uber ni a las jornadas.</p>'+w.rows.map(function(r){return r[0]==="Total combinado: liquidación + efectivo"?stat(r[0],money(r[1]),r[1]>=0?"positive":"negative",true):detailRow(r[0],money(r[1]));}).join("");root.appendChild(box);attachSplitControls(box,reportMonth);
     root.querySelector("#rr-month").onchange=function(){if(this.value){reportMonth=this.value;renderApp();}};
     root.querySelector("#rr-csv").onclick=function(){
       var m=monthlyReport(reportMonth),rows=[["Concepto","CLP"],].concat(m.rows,[["Días",m.days],["Horas",m.a.horas],["Km",m.a.km],["Neto por hora",m.a.gananciaHora],["Neto por km",m.a.gananciaKm]]);
@@ -1471,8 +1471,10 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       if(!p.second){full++;v=w;}else{partial++;if(p.ratio===null){pending++;return;}if(p.mode==="manual")manual++;else estimated++;v=splitValues(w,p.ratio)[month===p.first?0:1];}
       weekFields.forEach(function(f){sums[f[0]]+=v[f[0]];});
     });
-    var rows=weekFields.map(function(f){return [f[1],sums[f[0]]];});
-    rows.push(["Saldo de liquidación calculado",sums.total+sums.ajuste+sums.impuestos+sums.efectivo]);
+    var rows=weekFields.filter(function(f){return f[0]!=="efectivo";}).map(function(f){return [f[1],sums[f[0]]];});
+    var saldo=sums.total+sums.ajuste+sums.impuestos+sums.efectivo;
+    var efectivo=-sums.efectivo;
+    rows.push(["Liquidación Uber calculada",saldo],["Efectivo recibido (dinero en mano)",efectivo],["Total combinado: liquidación + efectivo",saldo+efectivo]);
     return {rows:rows,full:full,partial:partial,pending:pending,manual:manual,estimated:estimated};
   }
   function attachSplitControls(box,month){
