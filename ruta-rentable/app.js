@@ -941,12 +941,41 @@
   }
   function renderUberImport(){
     var list=jornadasCerradas().slice().sort(function(a,b){return b.fecha.localeCompare(a.fecha);});
-    return '<form class="card" id="rr-uber-form"><div class="section-title">Conciliar captura Uber</div><p class="hint">Selecciona una captura diaria y una jornada cerrada. Los importes reemplazan el ingreso Uber de esa jornada, nunca se agregan al total anterior. No uses capturas semanales como si fueran diarias.</p><div class="field"><label>Captura de pantalla</label><input id="rr-photo" type="file" accept="image/*"></div><img id="rr-preview" alt="Vista previa" style="display:none;max-width:100%;max-height:350px;object-fit:contain"><div class="field"><label>Jornada</label><select id="rr-jornada" required><option value="">Seleccionar</option>'+list.map(function(j){return '<option value="'+escapeHtml(j.id)+'">'+escapeHtml(j.fecha+" "+j.horaInicio+" · "+money(j.ingresoUber))+'</option>';}).join("")+'</select></div><p class="hint">Transcribe los montos desde la imagen. En iPhone también puedes usar Texto en vivo de Fotos para copiar los números. Si no hay desglose, registra el importe en Otros y no inventes conceptos.</p>'+[["viajes","Viajes"],["incentivos","Incentivos"],["propinas","Propinas incluidas en Uber"],["otros","Otros"]].map(function(k){return '<div class="field"><label for="rr-'+k[0]+'">'+k[1]+'</label><input id="rr-'+k[0]+'" type="number" inputmode="numeric" min="0" step="1" value="0" required></div>';}).join("")+'<div class="field"><label>Total informado por Uber (CLP)</label><input id="rr-total" type="number" inputmode="numeric" min="0" step="1" required></div><button class="btn btn-primary" type="submit">Validar y reemplazar ingreso</button></form>';
+    return '<form class="card" id="rr-uber-form"><div class="section-title">Conciliar captura Uber</div><p class="hint">Selecciona una captura diaria y una jornada cerrada. Los importes reemplazan el ingreso Uber de esa jornada, nunca se agregan al total anterior. No uses capturas semanales como si fueran diarias.</p><div class="field"><label>Captura de pantalla</label><input id="rr-photo" type="file" accept="image/*"></div><img id="rr-preview" alt="Vista previa" style="display:none;max-width:100%;max-height:350px;object-fit:contain"><div class="field"><label>Jornada</label><select id="rr-jornada" required><option value="">Seleccionar</option>'+list.map(function(j){return '<option value="'+escapeHtml(j.id)+'">'+escapeHtml(j.fecha+" "+j.horaInicio+" · "+money(j.ingresoUber))+'</option>';}).join("")+'</select></div><p class="hint">Puedes reconocer el texto (requiere internet para descargar el motor OCR, la imagen se procesa en el navegador) o ingresar los montos manualmente. Verifica siempre los resultados. Si no hay desglose, registra el importe en Otros y no inventes conceptos.</p>'+[["viajes","Viajes"],["incentivos","Incentivos"],["propinas","Propinas incluidas en Uber"],["otros","Otros"]].map(function(k){return '<div class="field"><label for="rr-'+k[0]+'">'+k[1]+'</label><input id="rr-'+k[0]+'" type="number" inputmode="numeric" min="0" step="1" value="0" required></div>';}).join("")+'<div class="field"><label>Total informado por Uber (CLP)</label><input id="rr-total" type="number" inputmode="numeric" min="0" step="1" required></div><button class="btn btn-primary" type="submit">Validar y reemplazar ingreso</button></form>';
   }
   function attachUberImport(root){
     var form=root.querySelector("#rr-uber-form"),photo=root.querySelector("#rr-photo"),preview=root.querySelector("#rr-preview");
     var file=null, previewUrl=null;
     photo.onchange=function(){file=this.files[0]||null;if(previewUrl)URL.revokeObjectURL(previewUrl);if(file){previewUrl=URL.createObjectURL(file);preview.src=previewUrl;preview.style.display="block";}else{preview.removeAttribute("src");preview.style.display="none";}};
+    var scan=document.createElement("button"), output=document.createElement("textarea");
+    scan.type="button";scan.className="btn btn-secondary btn-block";scan.textContent="Reconocer texto de la captura";
+    output.readOnly=true;output.rows=6;output.style.width="100%";output.style.display="none";output.setAttribute("aria-label","Texto reconocido");
+    preview.insertAdjacentElement("afterend",scan);scan.insertAdjacentElement("afterend",output);
+    scan.onclick=async function(){
+      if(!file){toast("Selecciona una captura primero");return;}
+      var chosen=file;scan.disabled=true;scan.textContent="Reconociendo texto…";
+      try{
+        if(!window.Tesseract){
+          await new Promise(function(resolve,reject){
+            var script=document.createElement("script");script.src="https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js";script.onload=resolve;script.onerror=reject;document.head.appendChild(script);
+          });
+        }
+        var result=await window.Tesseract.recognize(chosen,"spa+eng",{
+          workerPath:"https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/worker.min.js",
+          corePath:"https://cdn.jsdelivr.net/npm/tesseract.js-core@6.0.0",
+          langPath:"https://tessdata.projectnaptha.com/4.0.0"
+        });
+        if(chosen!==file)return;
+        var txt=result.data.text;output.value=txt;output.style.display="block";
+        var patterns={viajes:/^(?:ganancias (?:de|por) viajes|viajes|tarifa(?:s)? de viaje)\s*[: ]*\$?\s*([\d.]+)\s*$/i,incentivos:/^(?:incentivos|promociones|bonificaciones)\s*[: ]*\$?\s*([\d.]+)\s*$/i,propinas:/^propinas\s*[: ]*\$?\s*([\d.]+)\s*$/i,otros:/^otros ingresos\s*[: ]*\$?\s*([\d.]+)\s*$/i,total:/^(?:ganancias totales|total de ganancias|total)\s*[: ]*\$?\s*([\d.]+)\s*$/i};
+        Object.keys(patterns).forEach(function(k){
+          var matches=txt.split(/\r?\n/).map(function(l){return l.trim().match(patterns[k]);}).filter(Boolean);
+          if(matches.length===1)root.querySelector("#rr-"+k).value=Number(matches[0][1].replace(/\./g,""));
+        });
+        toast("Texto reconocido. Verifica cada monto antes de guardar.");
+      }catch(e){toast("OCR no disponible. Puedes ingresar los montos manualmente.");}
+      finally{scan.disabled=false;scan.textContent="Reconocer texto de la captura";}
+    };
     form.onsubmit=function(ev){
       ev.preventDefault();var j=findJornada(root.querySelector("#rr-jornada").value);if(!j||j.estado!=="cerrada"){toast("Selecciona una jornada cerrada");return;}
       var b={},total=Number(root.querySelector("#rr-total").value);
