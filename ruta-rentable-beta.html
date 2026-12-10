@@ -524,6 +524,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       var needsMigration = rawList.some(function (j) { return j && !j.estado; });
       var data = {
         jornadas: normalizeJornadas(rawList),
+        uberSemanas: Array.isArray(parsed.uberSemanas) ? parsed.uberSemanas : [],
         config: Object.assign({}, DEFAULT_CONFIG, parsed.config || {})
       };
       if (needsMigration) localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
@@ -795,7 +796,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       );
     }
 
-    return topHtml + statsHtml + '<div class="card"><a class="btn btn-secondary btn-block" href="#/uber">Conciliar captura Uber</a><a class="btn btn-secondary btn-block" href="#/mensual">Informe mensual</a></div>';
+    return topHtml + statsHtml + '<div class="card"><a class="btn btn-secondary btn-block" href="#/uber">Importar semana Uber</a><a class="btn btn-secondary btn-block" href="#/mensual">Informe mensual</a></div>';
   }
 
   function renderOpenCard(j) {
@@ -1350,14 +1351,15 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     return {rows:rows,a:a,days:Object.keys(days).length};
   }
   function renderMonthly(){
-    var m=monthlyReport(reportMonth);
+    var m=monthlyReport(reportMonth), w=weeklySummary(reportMonth);
     return '<div class="card"><div class="section-title">Informe mensual</div><div class="field"><label for="rr-month">Mes</label><input type="month" id="rr-month" value="'+escapeHtml(reportMonth)+'"></div><p class="hint">Solo jornadas cerradas. Los subtotales Uber ya están incluidos en el total. Desgaste calculado con el parámetro actual.</p>'+m.rows.map(function(r){return detailRow(r[0],money(r[1]));}).join("")+detailRow("Días trabajados",String(m.days))+detailRow("Horas",fmtHoras(m.a.horas))+detailRow("Kilómetros",fmtKm(m.a.km))+detailRow("Neto por hora",fmtPerHora(m.a.gananciaHora))+detailRow("Neto por km",fmtPerKm(m.a.gananciaKm))+'<button class="btn btn-secondary btn-block" id="rr-csv">Exportar CSV (Excel)</button><button class="btn btn-secondary btn-block" id="rr-print">Imprimir / guardar PDF</button></div>';
   }
   function attachMonthly(root){
+    var w=weeklySummary(reportMonth), box=document.createElement("div");box.className="card";box.innerHTML='<div class="section-title">Liquidaciones Uber semanales</div><p class="hint">'+w.full+' semanas completas; '+w.partial+' semanas cruzan meses y quedan pendientes de distribución. Estos montos se muestran aparte y no se suman a las jornadas.</p>'+w.rows.map(function(r){return detailRow(r[0],money(r[1]));}).join("");root.appendChild(box);
     root.querySelector("#rr-month").onchange=function(){if(this.value){reportMonth=this.value;renderApp();}};
     root.querySelector("#rr-csv").onclick=function(){
       var m=monthlyReport(reportMonth),rows=[["Concepto","CLP"],].concat(m.rows,[["Días",m.days],["Horas",m.a.horas],["Km",m.a.km],["Neto por hora",m.a.gananciaHora],["Neto por km",m.a.gananciaKm]]);
-      var csv="\uFEFF"+rows.map(function(r){return r.map(function(v){return '"'+String(v==null?"":v).replace(/"/g,'""')+'"';}).join(";");}).join("\r\n");
+      rows=rows.concat([["Liquidaciones Uber (semanas completas; no sumar a jornadas)",""]],weeklySummary(reportMonth).rows);var csv="\uFEFF"+rows.map(function(r){return r.map(function(v){return '"'+String(v==null?"":v).replace(/"/g,'""')+'"';}).join(";");}).join("\r\n");
       var url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"})),a=document.createElement("a");a.href=url;a.download="RutaRentable-"+reportMonth+".csv";document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(url);},1000);
     };
     root.querySelector("#rr-print").onclick=function(){window.print();};
@@ -1410,6 +1412,46 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       try{saveData(state.data);}catch(e){j.ingresoUber=old;j.uberDetalle=oldDetail;toast("No se pudo guardar");return;}
       if(previewUrl)URL.revokeObjectURL(previewUrl);toast("Ingreso conciliado");location.hash="#/mensual";
     };
+  }
+
+
+  function weeklyList(){return state.data.uberSemanas || [];}
+  function weekEnd(start){var d=new Date(start+"T12:00:00");d.setDate(d.getDate()+7);return localDateStr(d);}
+  var weekFields=[["tarifa","Tarifa neta"],["otras","Otras ganancias"],["extra","Extra (gratificación dada por el usuario)"],["total","Ganancias totales"],["ajuste","Ajuste pedido pagado con recursos propios"],["impuestos","Impuestos"],["efectivo","Efectivo recibido"],["ley","Complemento Ley 21.431"]];
+  function renderWeekly(){
+    return '<form class="card" id="weekly-form"><div class="section-title">Importar semana Uber</div><p class="hint">Selecciona una captura semanal. El cierre corresponde al inicio de la semana siguiente. Confirma el año y los importes; los negativos conservan su signo.</p><div class="field"><label>Captura semanal</label><input type="file" accept="image/*" id="week-photo"></div><img id="week-preview" style="display:none;width:100%;max-height:360px;object-fit:contain" alt="Captura"><button type="button" id="week-scan" class="btn btn-secondary btn-block">Reconocer texto</button><textarea id="week-text" rows="7" readonly style="display:none;width:100%"></textarea><div class="field"><label>Inicio de semana</label><input type="date" id="week-start" required></div><div id="week-end"></div>'+weekFields.map(function(f){return '<div class="field"><label>'+f[1]+'</label><input id="week-'+f[0]+'" type="number" inputmode="text" step="1" required></div>';}).join("")+'<p class="hint">El complemento legal se registra como referencia: no se suma nuevamente al total. Para conceptos ausentes confirma cero.</p><button class="btn btn-primary" type="submit">Guardar semana</button></form><div class="card"><div class="section-title">Semanas guardadas</div>'+weeklyList().slice().sort(function(a,b){return b.inicio.localeCompare(a.inicio);}).map(function(w){return detailRow(w.inicio+" → "+w.fin,money(w.total))+'<button class="btn btn-secondary btn-block" data-week-edit="'+escapeHtml(w.inicio)+'">Editar</button><button class="btn btn-danger btn-block" data-week-remove="'+escapeHtml(w.inicio)+'">Eliminar</button>';}).join("")+'</div>';
+  }
+  function attachWeekly(root){
+    var $=function(id){return root.querySelector("#"+id);},file=null,url=null;
+    $("week-photo").onchange=function(){file=this.files[0];if(url)URL.revokeObjectURL(url);if(file){url=URL.createObjectURL(file);$("week-preview").src=url;$("week-preview").style.display="block";}};
+    $("week-start").onchange=function(){$("week-end").textContent=this.value?"Cierre: "+weekEnd(this.value):"";};
+    root.querySelectorAll("[data-week-edit]").forEach(function(b){b.onclick=function(){var w=weeklyList().find(function(x){return x.inicio===b.dataset.weekEdit;});$("week-start").value=w.inicio;$("week-start").onchange();weekFields.forEach(function(f){$("week-"+f[0]).value=w[f[0]];});window.scrollTo(0,0);};});
+    root.querySelectorAll("[data-week-remove]").forEach(function(b){b.onclick=function(){if(confirm("¿Eliminar esta semana?")){state.data.uberSemanas=weeklyList().filter(function(w){return w.inicio!==b.dataset.weekRemove;});saveData(state.data);renderApp();}};});
+    $("week-scan").onclick=async function(){
+      if(!file){toast("Selecciona una foto");return;}var selected=file,btn=this;btn.disabled=true;
+      try{
+        if(!window.Tesseract)await new Promise(function(resolve,reject){var sc=document.createElement("script");sc.src="https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js";sc.onload=resolve;sc.onerror=reject;document.head.appendChild(sc);});
+        var result=await Tesseract.recognize(selected,"spa+eng",{workerPath:"https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/worker.min.js",corePath:"https://cdn.jsdelivr.net/npm/tesseract.js-core@6.0.0",langPath:"https://tessdata.projectnaptha.com/4.0.0"});if(selected!==file)return;
+        var t=result.data.text;$("week-text").value=t;$("week-text").style.display="block";
+        var patterns={tarifa:"Tarifa neta",otras:"Otras ganancias",extra:"Extra\\s*\\([^)]*\\)",total:"Ganancias totales",ajuste:"Ajuste pedido pagado con\\s+recursos propios",impuestos:"Impuestos",efectivo:"Efectivo recibido"};
+        Object.keys(patterns).forEach(function(k){var m=t.match(new RegExp(patterns[k]+"\\s*\\$?\\s*([−–-]?\\s*\\d[\\d.]*)","i"));if(m)$("week-"+k).value=Number(m[1].replace(/[−–]/g,"-").replace(/[.\s]/g,""));});
+        var legal=t.match(/se agreg[oó] un monto de\s*\$\s*([\d.]+)/i);if(legal)$("week-ley").value=Number(legal[1].replace(/\./g,""));
+        toast("Verifica las fechas y todos los importes.");
+      }catch(e){toast("OCR no disponible. Ingresa los datos manualmente.");}finally{btn.disabled=false;}
+    };
+    $("weekly-form").onsubmit=function(ev){ev.preventDefault();var start=$("week-start").value;if(!start)return;var w={inicio:start,fin:weekEnd(start)};weekFields.forEach(function(f){w[f[0]]=Number($("week-"+f[0]).value);});
+      if(weekFields.some(function(f){return !Number.isSafeInteger(w[f[0]]);})||w.tarifa+w.otras+w.extra!==w.total){toast("El desglose debe sumar las ganancias totales");return;}
+      var old=weeklyList();if(old.some(function(x){return x.inicio!==start&&x.inicio<w.fin&&x.fin>start;})){toast("La semana se superpone con otra");return;}
+      if(old.some(function(x){return x.inicio===start;})&&!confirm("¿Reemplazar esta semana?"))return;
+      state.data.uberSemanas=old.filter(function(x){return x.inicio!==start;}).concat([w]);try{saveData(state.data);}catch(e){state.data.uberSemanas=old;toast("No se pudo guardar");return;}toast("Semana guardada");location.hash="#/mensual";
+    };
+  }
+  function weeklySummary(month){
+    var first=month+"-01",next=new Date(first+"T12:00:00");next.setMonth(next.getMonth()+1);var end=localDateStr(next);
+    var overlap=weeklyList().filter(function(w){return w.inicio<end&&w.fin>first;}),full=overlap.filter(function(w){return w.inicio>=first&&w.fin<=end;});
+    var rows=weekFields.map(function(f){return [f[1],full.reduce(function(n,w){return n+w[f[0]];},0)];});
+    rows.push(["Saldo de liquidación calculado",full.reduce(function(n,w){return n+w.total+w.ajuste+w.impuestos+w.efectivo;},0)]);
+    return {rows:rows,full:full.length,partial:overlap.length-full.length};
   }
 
   // ---------- Router ----------
@@ -1485,7 +1527,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       case "detalle": html = renderDetalle(r.param); break;
       case "config": html = renderConfig(); break;
       case "mensual": html = renderMonthly(); break;
-      case "uber": html = renderUberImport(); break;
+      case "uber": html = renderWeekly(); break;
       default: html = renderDashboard();
     }
     app.innerHTML = html;
@@ -1500,7 +1542,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     }
     if (r.view === "config") attachConfigEvents(app);
     if (r.view === "mensual") attachMonthly(app);
-    if (r.view === "uber") attachUberImport(app);
+    if (r.view === "uber") attachWeekly(app);
 
     if (!opts.preserveScroll) window.scrollTo(0, 0);
   }
