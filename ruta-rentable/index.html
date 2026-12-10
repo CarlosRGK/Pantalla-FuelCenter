@@ -431,7 +431,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
   cursor: pointer;
   text-decoration: underline;
 }
-.report-pie-card, #rr-no-activity-panel { scroll-margin-top: calc(56px + var(--safe-top)); }
+.report-pie-card, #rr-no-activity-panel, #rr-data { scroll-margin-top: calc(56px + var(--safe-top)); }
 .report-chart-link { margin-top: 8px; }
 .report-pie-layout {
   display: grid;
@@ -872,7 +872,8 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     var statsHtml;
     if (cerradas.length === 0) {
       statsHtml = '<div class="card empty-state">Aún no hay jornadas cerradas.' +
-        (abierta ? "" : "<br>Toca <strong>INICIAR JORNADA</strong> para comenzar. 🚗") + "</div>";
+        (abierta ? "" : '<p><a class="report-link" href="#/config/recuperar">Recuperar datos desde respaldo</a></p>') +
+        "</div>";
     } else {
       var gananciaClass = agg.ganancia >= 0 ? "positive" : "negative";
       statsHtml = (
@@ -1357,14 +1358,15 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
         "</div>" +
         '<button type="submit" class="btn btn-primary">Guardar configuración</button>' +
       "</form>" +
-      '<div class="card">' +
+      '<div class="card" id="rr-data">' +
         '<div class="section-title">Datos</div>' +
         '<div class="config-note">' + state.data.jornadas.length + " jornada(s) guardadas solo en este dispositivo (localStorage del navegador).</div>" +
         '<div style="height:12px;"></div>' +
         '<button type="button" class="btn btn-secondary btn-block" data-action="exportar">Exportar datos (JSON)</button>' +
-        '<label class="btn btn-secondary btn-block file-btn">Importar / restaurar datos' +
+        '<label class="btn btn-secondary btn-block file-btn">Recuperar datos desde respaldo' +
           '<input type="file" id="import-file" accept="application/json,.json">' +
         "</label>" +
+        '<p class="hint">Agrega jornadas y liquidaciones del archivo. Si un registro ya existe, se conserva el guardado.</p>' +
       "</div>"
     );
   }
@@ -1428,37 +1430,60 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     toast("Datos exportados ✅");
   }
 
-  function importData(file) {
-    var reader = new FileReader();
-    reader.onload = function (e) {
-      try {
-        var parsed = JSON.parse(e.target.result);
-        if (!parsed || !Array.isArray(parsed.jornadas)) throw new Error("Formato inválido");
-        var normalized = normalizeJornadas(parsed.jornadas);
-        var weeks = validateBackupWeeks(parsed.uberSemanas);
-        var ok = window.confirm(
-          "Esto reemplazará tus datos actuales (" + state.data.jornadas.length + " jornadas) por " +
-          normalized.length + " jornadas y " + weeks.length + " liquidaciones del archivo. ¿Continuar?"
-        );
-        if (!ok) return;
-        var merged = {
-          betaUberMigrated: state.data.betaUberMigrated,
-          jornadas: normalized,
-          uberSemanas: weeks,
-          diasSinActividad: normalizeNoActivity(parsed.diasSinActividad),
-          config: Object.assign({}, DEFAULT_CONFIG, parsed.config || {})
-        };
-        saveData(merged);
-        toast("Datos importados correctamente ✅");
-        location.hash = "#/dashboard";
-        renderApp();
-      } catch (err) {
-        toast("Archivo inválido. No se pudo importar.");
+  function mergeRecoveryBackup(backup) {
+    if (!backup || !Array.isArray(backup.jornadas)) throw new Error("Formato inválido");
+    var stored = readProductionData();
+    var current = normalizeJornadas(stored.jornadas || []);
+    var incoming = normalizeJornadas(backup.jornadas);
+    var weeks = mergeWeeklyRecords(stored.uberSemanas, validateBackupWeeks(backup.uberSemanas));
+    var ids = new Map(current.map(function (j) { return [j.id, j]; }));
+    var starts = new Set(current.map(function (j) { return j.fecha + "T" + j.horaInicio; }));
+    var hasOpen = current.some(function (j) { return j.estado === "abierta"; });
+    var newJourneys = [], conflicts = 0;
+    incoming.forEach(function (j) {
+      var start = j.fecha + "T" + j.horaInicio;
+      var saved = ids.get(j.id);
+      if (saved || starts.has(start) || (hasOpen && j.estado === "abierta")) {
+        if (!saved || JSON.stringify(saved) !== JSON.stringify(j)) conflicts++;
+        return;
       }
-    };
-    reader.readAsText(file);
+      newJourneys.push(j);
+      ids.set(j.id, j);
+      starts.add(start);
+      if (j.estado === "abierta") hasOpen = true;
+    });
+    var existingDates = normalizeNoActivity(stored.diasSinActividad);
+    var closedDates = normalizeNoActivity(existingDates.concat(normalizeNoActivity(backup.diasSinActividad)));
+    if (newJourneys.length || weeks.added || closedDates.length !== existingDates.length) {
+      stored.jornadas = (stored.jornadas || []).concat(newJourneys);
+      stored.uberSemanas = weeks.records;
+      stored.diasSinActividad = closedDates;
+      stored.config = Object.assign({}, DEFAULT_CONFIG, backup.config || {}, stored.config || {});
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+      state.data = loadData();
+    }
+    return { journeys: newJourneys.length, weeks: weeks.added, conflicts: conflicts + weeks.conflicts };
   }
 
+  function importData(file) {
+    var reader = new FileReader();
+    reader.onload = function (event) {
+      try {
+        var recovery = mergeRecoveryBackup(JSON.parse(event.target.result));
+        var message = recovery.journeys + " jornada(s) y " + recovery.weeks + " liquidación(es) incorporadas.";
+        if (recovery.conflicts) {
+          window.alert(message + " " + recovery.conflicts + " registro(s) coinciden con datos guardados. Se conservó la versión guardada.");
+        } else {
+          toast(message);
+        }
+        renderApp({ preserveScroll: true });
+      } catch (err) {
+        toast("No se pudo recuperar el respaldo. Revisa el archivo JSON y el espacio disponible.");
+      }
+    };
+    reader.onerror = function () { toast("No se pudo leer el respaldo."); };
+    reader.readAsText(file);
+  }
 
   var requestedMonth = new URLSearchParams(location.search).get("mes");
   var reportMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(requestedMonth || "")
@@ -1919,24 +1944,26 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     return weeks;
   }
 
-  function mergeUberBackup(weeks, fromBeta) {
-    var incoming = validateBackupWeeks(weeks);
-    if (!incoming.length) return { added: 0, conflicts: 0 };
+  function readProductionData() {
     var raw = localStorage.getItem(STORAGE_KEY);
     var stored = raw === null ? {} : JSON.parse(raw);
-    if (!stored || typeof stored !== "object" || Array.isArray(stored)) throw new Error("Datos de producción inválidos");
-    if (fromBeta && stored.betaUberMigrated) return { added: 0, conflicts: 0 };
+    if (!stored || typeof stored !== "object" || Array.isArray(stored) ||
+        (stored.jornadas !== undefined && !Array.isArray(stored.jornadas))) {
+      throw new Error("Datos de producción inválidos");
+    }
+    return stored;
+  }
 
-    var existing = stored.uberSemanas;
+  function mergeWeeklyRecords(existing, incoming) {
     if (existing !== undefined && !Array.isArray(existing)) throw new Error("Liquidaciones de producción inválidas");
-    var merged = (existing || []).slice();
+    var records = (existing || []).slice();
     var added = 0, conflicts = 0;
     incoming.forEach(function (week) {
-      var overlap = merged.find(function (saved) {
+      var overlap = records.find(function (saved) {
         return saved && saved.inicio < week.fin && saved.fin > week.inicio;
       });
       if (!overlap) {
-        merged.push(week);
+        records.push(week);
         added++;
         return;
       }
@@ -1945,14 +1972,22 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
         (overlap.reparto && overlap.reparto.ratio) === (week.reparto && week.reparto.ratio);
       if (!equal) conflicts++;
     });
+    return { records: records, added: added, conflicts: conflicts };
+  }
 
-    if (added || fromBeta) {
-      stored.uberSemanas = merged;
+  function mergeUberBackup(weeks, fromBeta) {
+    var incoming = validateBackupWeeks(weeks);
+    if (!incoming.length) return { added: 0, conflicts: 0 };
+    var stored = readProductionData();
+    if (fromBeta && stored.betaUberMigrated) return { added: 0, conflicts: 0 };
+    var merged = mergeWeeklyRecords(stored.uberSemanas, incoming);
+    if (merged.added || fromBeta) {
+      stored.uberSemanas = merged.records;
       if (fromBeta) stored.betaUberMigrated = true;
       localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
       state.data = loadData();
     }
-    return { added: added, conflicts: conflicts };
+    return { added: merged.added, conflicts: merged.conflicts };
   }
 
   function showUberImportResult(result) {
@@ -2191,6 +2226,9 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     if (!opts.preserveScroll) window.scrollTo(0, 0);
     if (!opts.preserveScroll && r.view === "mensual" && r.param === "grafico") {
       app.querySelector("#report-pie-card").scrollIntoView({ block: "start" });
+    }
+    if (r.view === "config" && r.param === "recuperar") {
+      app.querySelector("#rr-data").scrollIntoView({ block: "start" });
     }
     if (r.view === "mensual" && r.param === "cierre") {
       var panel = app.querySelector("#rr-no-activity-panel");
