@@ -426,6 +426,8 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
 .report-warning { border-left: 4px solid #a46114; }
 .report-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
+.report-pie-card { scroll-margin-top: calc(56px + var(--safe-top)); }
+.report-chart-link { margin-top: 8px; }
 .report-pie-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1427,7 +1429,9 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
   }
 
 
-  var reportMonth = todayStr().slice(0, 7);
+  var requestedMonth = new URLSearchParams(location.search).get("mes");
+  var reportMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(requestedMonth || "")
+    ? requestedMonth : todayStr().slice(0, 7);
 
   function monthlyReport(month) {
     var list = jornadasCerradas().filter(function (j) { return j.fecha.slice(0, 7) === month; });
@@ -1585,10 +1589,10 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     var chart = sectors.length
       ? '<div id="report-pie" class="report-pie" aria-hidden="true" style="background:' + fill + '"></div>'
       : '<div class="report-pie report-pie-empty">Sin montos</div>';
-    return '<section class="card report-pie-card" aria-labelledby="report-pie-title">' +
+    return '<section class="card report-pie-card" id="report-pie-card" aria-labelledby="report-pie-title">' +
       '<h3 id="report-pie-title">Ingresos, gastos y descuentos</h3>' +
       '<p class="hint">' + (sectors.length ? "Toca un sector o su monto para ver el desglose."
-        : "Selecciona una categoría para ver qué datos faltan.") + '</p>' +
+        : "El gráfico aparece cuando hay montos registrados para el mes seleccionado.") + '</p>' +
       '<div class="report-pie-layout">' + chart +
         '<div class="report-pie-legend" role="group" aria-label="Desglose por categoría">' +
         groups.map(function (group, index) {
@@ -1638,7 +1642,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     return '<div class="monthly-report">' +
       '<header class="report-heading"><h2>Informe mensual</h2>' +
         '<div class="field"><label for="rr-month">Mes</label><input type="month" id="rr-month" value="' +
-        escapeHtml(reportMonth) + '"></div></header>' +
+        escapeHtml(reportMonth) + '"></div><button type="button" class="btn btn-secondary report-chart-link" id="rr-show-pie">Ver gráfico circular</button></header>' +
       '<section class="report-result"><span class="report-month">' + escapeHtml(monthLabel) + '</span>' +
         '<h3>' + m.status + '</h3><strong class="report-amount">' + reportAmount(m.result) + '</strong>' +
         '<p>' + m.basis + '</p>' + reportRows(m.resultRows) + '</section>' + renderReportPie(m) +
@@ -1672,6 +1676,9 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     var m = monthlyReport(reportMonth);
     var w = m.weekly;
     attachReportPie(root, m);
+    var showPie = root.querySelector("#rr-show-pie");
+    var chart = root.querySelector("#report-pie-card");
+    showPie.onclick = function () { chart.scrollIntoView({ block: "start" }); };
     var splits = root.querySelector("#report-splits");
     if (splits) attachSplitControls(splits, reportMonth);
     var unusual = m.list.filter(function (j) {
@@ -1995,6 +2002,9 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     if (r.view === "uber") attachWeekly(app);
 
     if (!opts.preserveScroll) window.scrollTo(0, 0);
+    if (r.view === "mensual" && r.param === "grafico") {
+      app.querySelector("#report-pie-card").scrollIntoView({ block: "start" });
+    }
   }
 
   function attachGlobalEvents() {
