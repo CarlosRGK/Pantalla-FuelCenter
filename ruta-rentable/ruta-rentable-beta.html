@@ -507,6 +507,9 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
   <button class="tab-btn" data-view="historial" aria-label="Historial">
     <span class="tab-icon">🗂️</span><span class="tab-label">Historial</span>
   </button>
+  <button class="tab-btn" data-view="mensual" aria-label="Informe mensual">
+    <span class="tab-icon" aria-hidden="true">📈</span><span class="tab-label">Informe</span>
+  </button>
   <button class="tab-btn" data-view="config" aria-label="Configuración">
     <span class="tab-icon">⚙️</span><span class="tab-label">Ajustes</span>
   </button>
@@ -889,7 +892,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       );
     }
 
-    return topHtml + statsHtml + '<div class="card"><button class="btn btn-primary btn-block" id="copy-nov">Copiar jornadas de noviembre 2026</button><p class="hint">Solo copia datos locales de la aplicación original; no los modifica.</p><a class="btn btn-secondary btn-block" href="#/uber">Importar semana Uber</a><a class="btn btn-secondary btn-block" href="#/mensual">Informe mensual</a></div>';
+    return topHtml + statsHtml + '<div class="card"><button class="btn btn-primary btn-block" id="copy-nov">Copiar jornadas de noviembre 2026</button><p class="hint">Solo copia datos locales de la aplicación original; no los modifica.</p></div>';
   }
 
   function renderOpenCard(j) {
@@ -1332,6 +1335,8 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
   function renderConfig() {
     var c = state.data.config;
     return (
+      '<section class="card"><div class="section-title">Liquidaciones Uber</div>' +
+        '<a class="btn btn-secondary btn-block" href="#/config/uber">Importar semana Uber</a></section>' +
       '<form class="card" id="config-form">' +
         '<div class="section-title">Parámetros</div>' +
         '<div class="field">' +
@@ -1457,14 +1462,16 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     var monthEnded = month < todayStr().slice(0, 7);
     var isFinal = monthEnded && hasFullCoverage && !weekly.estimated && list.length > 0;
     var extras = activity.ingresos - uber;
-    var routeResult = activity.ingresos - expenses;
-    var uberResult = weekly.combined + extras - expenses;
-    var result = hasFullCoverage ? uberResult : list.length ? routeResult : null;
-    var resultRows = [
-      [hasFullCoverage ? "Liquidación Uber + efectivo" : "Ingreso Uber anotado en Ruta Rentable", result === null ? null : hasFullCoverage ? weekly.combined : uber],
-      ["Propinas y otros ingresos externos", result === null ? null : extras],
-      ["Gastos registrados", result === null ? null : -expenses]
-    ];
+    var uncoveredUber = uber - coveredUber;
+    var hasActivity = hasReports || list.length > 0;
+    var result = hasActivity ? weekly.combined + uncoveredUber + extras - expenses : null;
+    var resultRows = [];
+    if (hasReports) resultRows.push(["Liquidación Uber + efectivo", weekly.combined]);
+    if (!hasFullCoverage && list.length) {
+      resultRows.push([hasReports ? "Jornadas sin liquidación Uber" : "Ingreso Uber anotado en Ruta Rentable", uncoveredUber]);
+    }
+    if (hasActivity) resultRows.push(["Propinas y otros ingresos externos", extras],
+      ["Gastos registrados", -expenses]);
     var comparison = [
       ["Uber anotado en Ruta Rentable (mes)", list.length ? uber : null],
       ["Ruta Rentable · fechas con liquidación", hasReports ? coveredUber : null],
@@ -1487,16 +1494,18 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     var missingDays = gaps.map(function (range) {
       return range[0] === range[1] ? String(range[0]) : range[0] + "–" + range[1];
     }).join(", ");
-    var basis = hasFullCoverage ? "Liquidaciones de Uber más ingresos externos, menos gastos registrados."
-      : list.length ? "Jornadas de Ruta Rentable menos gastos registrados. Falta completar las liquidaciones de Uber."
-      : "Carga las jornadas y liquidaciones del mes para calcular el cierre.";
-    if (hasFullCoverage && !list.length) basis += " Faltan las jornadas para verificar los gastos.";
-    if (hasFullCoverage && weekly.estimated) basis += " Incluye semanas distribuidas por estimación.";
-    if (hasFullCoverage && !monthEnded) basis += " El mes sigue en curso.";
+    var basis = "Carga las jornadas y liquidaciones del mes para calcular el cierre.";
+    if (hasFullCoverage) basis = "Liquidaciones de Uber más ingresos externos, menos gastos registrados.";
+    else if (hasReports && list.length) basis = "Liquidaciones de Uber para las fechas cubiertas y jornadas de Ruta Rentable para las demás, menos gastos registrados.";
+    else if (hasReports) basis = "Resultado de las liquidaciones de Uber cargadas hasta ahora.";
+    else if (list.length) basis = "Jornadas de Ruta Rentable menos gastos registrados. Las liquidaciones de Uber se incorporan al cargarlas.";
+    if (hasReports && !list.length) basis += " Faltan las jornadas para verificar los gastos.";
+    if (weekly.estimated) basis += " Incluye semanas distribuidas por estimación.";
+    if (hasActivity && !monthEnded) basis += " El mes sigue en curso.";
 
     return {
       activity: activity, days: days.size, list: list, weekly: weekly, expenses: expenses,
-      hasReports: hasReports, hasFullCoverage: hasFullCoverage, routeUber: uber, extras: extras,
+      hasReports: hasReports, hasFullCoverage: hasFullCoverage, uncoveredUber: uncoveredUber, extras: extras,
       status: status, result: result, resultRows: resultRows,
       coverage: coverage, missingDays: missingDays, basis: basis, comparison: comparison, expenseRows: expenseRows
     };
@@ -1512,7 +1521,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
 
   function reportPieGroups(m) {
     var w = m.weekly;
-    var incomeRows = m.hasFullCoverage
+    var incomeRows = m.hasReports
       ? [["Tarifa neta", w.sums.tarifa], ["Otras ganancias de Uber", w.sums.otras],
         ["Propinas incluidas en Uber", w.sums.extra], ["Ajustes de Uber", w.sums.ajuste]]
       : [];
@@ -1523,7 +1532,8 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       ];
       var sums = {viajes: 0, incentivos: 0, propinas: 0, otros: 0};
       var classified = 0;
-      m.list.forEach(function (j) {
+      var uncovered = m.list.filter(function (j) { return !w.coveredDays.has(j.fecha); });
+      uncovered.forEach(function (j) {
         var breakdown = j.uberDetalle;
         var income = Number(j.ingresoUber) || 0;
         if (!breakdown || !fields.every(function (entry) { return Number.isFinite(breakdown[entry[0]]); })) return;
@@ -1531,11 +1541,14 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
         fields.forEach(function (entry) { sums[entry[0]] += breakdown[entry[0]]; });
         classified += income;
       });
-      incomeRows = fields.filter(function (entry) { return sums[entry[0]] !== 0; })
+      var routeRows = fields.filter(function (entry) { return sums[entry[0]] !== 0; })
         .map(function (entry) { return [entry[1], sums[entry[0]]]; });
-      if (!incomeRows.length || m.routeUber !== classified) {
-        incomeRows.push(["Ingreso Uber sin desglose", m.routeUber - classified]);
+      if (uncovered.length && (!routeRows.length || m.uncoveredUber !== classified)) {
+        routeRows.push(["Ingreso Uber sin desglose", m.uncoveredUber - classified]);
       }
+      incomeRows = incomeRows.concat(routeRows.map(function (row) {
+        return [m.hasReports ? row[0] + " · jornadas sin liquidación" : row[0], row[1]];
+      }));
     }
     if (incomeRows.length) incomeRows.push(["Propinas y otros ingresos externos", m.extras]);
 
@@ -1547,7 +1560,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
         label: "Ingresos", color: "#147557",
         amount: incomeRows.length ? incomeRows.reduce(function (sum, row) { return sum + row[1]; }, 0) : null,
         rows: incomeRows,
-        note: m.hasFullCoverage ? "Ganancias y ajustes antes de la retención."
+        note: m.hasReports ? "Ganancias y ajustes antes de la retención. Los días sin liquidación se toman de Ruta Rentable."
           : "Ingresos registrados en las jornadas de Ruta Rentable."
       },
       {
@@ -1650,7 +1663,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
         (m.missingDays && m.hasReports ? '<p class="hint">Días sin liquidación aplicada: ' + m.missingDays + '</p>' : '') +
         reportRows(m.comparison) +
         (!m.hasReports ? '<p class="hint">Sin liquidaciones utilizables para el mes.</p>' : '') +
-        '<a class="report-link" href="#/uber">Ver o cargar liquidaciones</a></section>' +
+        '<a class="report-link" href="#/config/uber">Ver o cargar liquidaciones en Ajustes</a></section>' +
       (m.hasReports ? '<section class="card"><h3>Liquidaciones cargadas</h3>' +
         reportRows([
           ["Ajustes de Uber", w.sums.ajuste],
@@ -1822,7 +1835,13 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       if(!validWeekAmounts(w)){toast("El desglose debe sumar las ganancias totales");return;}
       var old=weeklyList();if(old.some(function(x){return x.inicio!==start&&x.inicio<w.fin&&x.fin>start;})){toast("La semana se superpone con otra");return;}
       if(old.some(function(x){return x.inicio===start;})&&!confirm("¿Reemplazar esta semana?"))return;
-      state.data.uberSemanas=old.filter(function(x){return x.inicio!==start;}).concat([w]);try{saveData(state.data);}catch(e){state.data.uberSemanas=old;toast("No se pudo guardar");return;}toast("Semana guardada");location.hash="#/mensual";
+      state.data.uberSemanas = old.filter(function (x) { return x.inicio !== start; }).concat([w]);
+      try { saveData(state.data); }
+      catch (e) { state.data.uberSemanas = old; toast("No se pudo guardar"); return; }
+      var split = weekSplit(w);
+      if (reportMonth !== split.first && reportMonth !== split.second) reportMonth = split.first;
+      toast("Semana guardada");
+      location.hash = "#/mensual";
     };
   }
   function weekSplit(w){
@@ -1921,6 +1940,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
 
   function updateTabbarActive(view) {
     var mapped =
+      view === "uber" ? "config" :
       (view === "detalle" || view === "editar") ? "historial" :
       (view === "iniciar" || view === "jornada" || view === "gasto" || view === "cerrar") ? "action" :
       view;
@@ -1946,6 +1966,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
   function renderApp(opts) {
     opts = opts || {};
     var r = currentView();
+    var importingUber = r.view === "uber" || (r.view === "config" && r.param === "uber");
     var abierta = getJornadaAbierta();
 
     // Guards de navegación: mantienen el invariante "a lo más una jornada abierta"
@@ -1982,9 +2003,11 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       }
       case "historial": html = renderHistorial(); break;
       case "detalle": html = renderDetalle(r.param); break;
-      case "config": html = renderConfig(); break;
+      case "config":
+      case "uber":
+        html = importingUber ? '<a class="back-link" href="#/config">‹ Ajustes</a>' + renderWeekly() : renderConfig();
+        break;
       case "mensual": html = renderMonthly(); break;
-      case "uber": html = renderWeekly(); break;
       default: html = renderDashboard();
     }
     app.innerHTML = html;
@@ -1997,9 +2020,9 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       var jc2 = findJornada(r.param);
       if (jc2 && jc2.estado === "cerrada") attachCerrarFormEvents(app, jc2.id, true);
     }
-    if (r.view === "config") attachConfigEvents(app);
+    if (importingUber) attachWeekly(app);
+    else if (r.view === "config") attachConfigEvents(app);
     if (r.view === "mensual") attachMonthly(app);
-    if (r.view === "uber") attachWeekly(app);
 
     if (!opts.preserveScroll) window.scrollTo(0, 0);
     if (r.view === "mensual" && r.param === "grafico") {
