@@ -1355,11 +1355,11 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     return '<div class="card"><div class="section-title">Informe mensual</div><div class="field"><label for="rr-month">Mes</label><input type="month" id="rr-month" value="'+escapeHtml(reportMonth)+'"></div><p class="hint">Solo jornadas cerradas. Los subtotales Uber ya están incluidos en el total. Desgaste calculado con el parámetro actual.</p>'+m.rows.map(function(r){return detailRow(r[0],money(r[1]));}).join("")+detailRow("Días trabajados",String(m.days))+detailRow("Horas",fmtHoras(m.a.horas))+detailRow("Kilómetros",fmtKm(m.a.km))+detailRow("Neto por hora",fmtPerHora(m.a.gananciaHora))+detailRow("Neto por km",fmtPerKm(m.a.gananciaKm))+'<button class="btn btn-secondary btn-block" id="rr-csv">Exportar CSV (Excel)</button><button class="btn btn-secondary btn-block" id="rr-print">Imprimir / guardar PDF</button></div>';
   }
   function attachMonthly(root){
-    var w=weeklySummary(reportMonth), box=document.createElement("div");box.className="card";box.innerHTML='<div class="section-title">Liquidaciones Uber semanales</div><p class="hint">'+w.full+' semanas completas; '+w.partial+' semanas cruzan meses y quedan pendientes de distribución. Estos montos se muestran aparte y no se suman a las jornadas.</p>'+w.rows.map(function(r){return detailRow(r[0],money(r[1]));}).join("");root.appendChild(box);
+    var w=weeklySummary(reportMonth), box=document.createElement("div");box.className="card";box.innerHTML='<div class="section-title">Liquidaciones Uber semanales</div><p class="hint">'+w.full+' semanas completas; '+w.partial+' semanas cruzan meses: '+w.estimated+' estimadas, '+w.manual+' manuales, '+w.pending+' pendientes. Los montos pendientes no se incluyen. Estos importes no se suman a las jornadas.</p>'+w.rows.map(function(r){return detailRow(r[0],money(r[1]));}).join("");root.appendChild(box);attachSplitControls(box,reportMonth);
     root.querySelector("#rr-month").onchange=function(){if(this.value){reportMonth=this.value;renderApp();}};
     root.querySelector("#rr-csv").onclick=function(){
       var m=monthlyReport(reportMonth),rows=[["Concepto","CLP"],].concat(m.rows,[["Días",m.days],["Horas",m.a.horas],["Km",m.a.km],["Neto por hora",m.a.gananciaHora],["Neto por km",m.a.gananciaKm]]);
-      rows=rows.concat([["Liquidaciones Uber (semanas completas; no sumar a jornadas)",""]],weeklySummary(reportMonth).rows);var csv="\uFEFF"+rows.map(function(r){return r.map(function(v){return '"'+String(v==null?"":v).replace(/"/g,'""')+'"';}).join(";");}).join("\r\n");
+      rows=rows.concat([["Liquidaciones Uber (incluye distribuciones; no sumar a jornadas)",""]],weeklySummary(reportMonth).rows,[["Semanas pendientes de distribución",weeklySummary(reportMonth).pending],["Distribuciones estimadas",weeklySummary(reportMonth).estimated],["Distribuciones manuales",weeklySummary(reportMonth).manual]]);var csv="\uFEFF"+rows.map(function(r){return r.map(function(v){return '"'+String(v==null?"":v).replace(/"/g,'""')+'"';}).join(";");}).join("\r\n");
       var url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"})),a=document.createElement("a");a.href=url;a.download="RutaRentable-"+reportMonth+".csv";document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(url);},1000);
     };
     root.querySelector("#rr-print").onclick=function(){window.print();};
@@ -1446,12 +1446,46 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       state.data.uberSemanas=old.filter(function(x){return x.inicio!==start;}).concat([w]);try{saveData(state.data);}catch(e){state.data.uberSemanas=old;toast("No se pudo guardar");return;}toast("Semana guardada");location.hash="#/mensual";
     };
   }
+  function weekSplit(w){
+    var first=w.inicio.slice(0,7),last=new Date(w.fin+"T12:00:00");last.setDate(last.getDate()-1);var second=localDateStr(last).slice(0,7);
+    if(first===second)return {first:first,second:null,ratio:1,mode:"completa"};
+    if(w.reparto && Number.isFinite(w.reparto.ratio) && w.reparto.ratio>=0 && w.reparto.ratio<=1)return {first:first,second:second,ratio:w.reparto.ratio,mode:"manual"};
+    var a=0,b=0,da=0,db=0;
+    jornadasCerradas().filter(function(j){return j.fecha>=w.inicio&&j.fecha<w.fin;}).forEach(function(j){var n=Math.max(0,Number(j.ingresoUber)||0);if(j.fecha.slice(0,7)===first){a+=n;da++;}else{b+=n;db++;}});
+    return {first:first,second:second,ratio:a+b>0&&da&&db?a/(a+b):null,mode:a+b>0&&da&&db?"estimada":"pendiente"};
+  }
+  function splitValues(w,p){
+    var a={},b={};
+    weekFields.forEach(function(f){var k=f[0];a[k]=Math.round(w[k]*p);b[k]=w[k]-a[k];});
+    // Preserve the breakdown identity in each month as well as each weekly total.
+    a.total=a.tarifa+a.otras+a.extra;b.total=w.total-a.total;
+    return [a,b];
+  }
   function weeklySummary(month){
     var first=month+"-01",next=new Date(first+"T12:00:00");next.setMonth(next.getMonth()+1);var end=localDateStr(next);
-    var overlap=weeklyList().filter(function(w){return w.inicio<end&&w.fin>first;}),full=overlap.filter(function(w){return w.inicio>=first&&w.fin<=end;});
-    var rows=weekFields.map(function(f){return [f[1],full.reduce(function(n,w){return n+w[f[0]];},0)];});
-    rows.push(["Saldo de liquidación calculado",full.reduce(function(n,w){return n+w.total+w.ajuste+w.impuestos+w.efectivo;},0)]);
-    return {rows:rows,full:full.length,partial:overlap.length-full.length};
+    var overlap=weeklyList().filter(function(w){return w.inicio<end&&w.fin>first;});
+    var sums={},full=0,partial=0,pending=0,manual=0,estimated=0;
+    weekFields.forEach(function(f){sums[f[0]]=0;});
+    overlap.forEach(function(w){var p=weekSplit(w),v;
+      if(!p.second){full++;v=w;}else{partial++;if(p.ratio===null){pending++;return;}if(p.mode==="manual")manual++;else estimated++;v=splitValues(w,p.ratio)[month===p.first?0:1];}
+      weekFields.forEach(function(f){sums[f[0]]+=v[f[0]];});
+    });
+    var rows=weekFields.map(function(f){return [f[1],sums[f[0]]];});
+    rows.push(["Saldo de liquidación calculado",sums.total+sums.ajuste+sums.impuestos+sums.efectivo]);
+    return {rows:rows,full:full,partial:partial,pending:pending,manual:manual,estimated:estimated};
+  }
+  function attachSplitControls(box,month){
+    weeklyList().forEach(function(w){var p=weekSplit(w);if(!p.second||![p.first,p.second].includes(month))return;
+      var card=document.createElement("div");card.className="card";
+      var heading=document.createElement("div");heading.textContent=w.inicio+" → "+w.fin+" · "+p.mode;card.appendChild(heading);
+      var label=document.createElement("label");label.textContent="Porcentaje para "+p.first+" (resto para "+p.second+")";card.appendChild(label);
+      var input=document.createElement("input");input.type="number";input.min="0";input.max="100";input.step="0.01";input.inputMode="decimal";input.style.width="100%";input.value=p.ratio===null?"":(p.ratio*100).toFixed(2);card.appendChild(input);
+      var preview=document.createElement("div");card.appendChild(preview);
+      function refresh(){var n=Number(input.value);if(input.value===""||!Number.isFinite(n)||n<0||n>100){preview.textContent="Distribución pendiente";return;}var v=splitValues(w,n/100);preview.textContent=p.first+": "+money(v[0].total)+" | "+p.second+": "+money(v[1].total);}
+      input.oninput=refresh;refresh();
+      var save=document.createElement("button");save.className="btn btn-primary btn-block";save.textContent="Confirmar distribución manual";save.onclick=function(){var n=Number(input.value);if(input.value===""||!Number.isFinite(n)||n<0||n>100){toast("Indica un porcentaje entre 0 y 100");return;}var old=w.reparto;w.reparto={ratio:n/100};try{saveData(state.data);}catch(e){w.reparto=old;toast("No se pudo guardar");return;}renderApp();};card.appendChild(save);
+      var reset=document.createElement("button");reset.className="btn btn-secondary btn-block";reset.textContent="Recalcular desde jornadas";reset.onclick=function(){var old=w.reparto;delete w.reparto;try{saveData(state.data);}catch(e){w.reparto=old;toast("No se pudo guardar");return;}renderApp();};card.appendChild(reset);box.appendChild(card);
+    });
   }
 
   // ---------- Router ----------
