@@ -626,6 +626,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       var data = {
         jornadas: normalizeJornadas(rawList),
         uberSemanas: Array.isArray(parsed.uberSemanas) ? parsed.uberSemanas : [],
+        diasSinActividad: normalizeNoActivity(parsed.diasSinActividad),
         config: Object.assign({}, DEFAULT_CONFIG, parsed.config || {})
       };
       if (needsMigration) localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
@@ -1425,6 +1426,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
         var merged = {
           jornadas: normalized,
           uberSemanas: weeks,
+          diasSinActividad: normalizeNoActivity(parsed.diasSinActividad),
           config: Object.assign({}, DEFAULT_CONFIG, parsed.config || {})
         };
         saveData(merged);
@@ -1443,9 +1445,30 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
   var reportMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(requestedMonth || "")
     ? requestedMonth : todayStr().slice(0, 7);
 
+  function normalizeNoActivity(dates) {
+    if (!Array.isArray(dates)) return [];
+    return Array.from(new Set(dates.filter(function (date) {
+      return typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+        localDateStr(new Date(date + "T12:00:00")) === date;
+    }))).sort();
+  }
+
+  function confirmedNoActivity() {
+    var today = todayStr();
+    var workDates = new Set(state.data.jornadas.map(function (j) { return j.fecha; }));
+    return new Set((state.data.diasSinActividad || []).filter(function (date) {
+      return date < today && !workDates.has(date);
+    }));
+  }
+
   function monthlyReport(month) {
     var list = jornadasCerradas().filter(function (j) { return j.fecha.slice(0, 7) === month; });
-    var weekly = weeklySummary(month);
+    var noActivity = confirmedNoActivity();
+    var weekly = weeklySummary(month, noActivity);
+    var monthNoActivity = Array.from(noActivity).filter(function (date) {
+      return date.startsWith(month + "-");
+    });
+    var extraCovered = monthNoActivity.filter(function (date) { return !weekly.coveredDays.has(date); });
     var activity = aggregate(list, state.data.config);
     var uber = 0, coveredUber = 0, expenses = 0;
     var days = new Set(), categories = new Map();
@@ -1463,7 +1486,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
 
     var hasReports = weekly.coveredDays.size > 0;
     var coveredDays = weekly.coveredDays.size;
-    var hasFullCoverage = coveredDays === weekly.monthDays && !weekly.pending;
+    var hasFullCoverage = coveredDays + extraCovered.length === weekly.monthDays && !weekly.pending;
     var monthEnded = month < todayStr().slice(0, 7);
     var isFinal = monthEnded && hasFullCoverage && !weekly.estimated && list.length > 0;
     var extras = activity.ingresos - uber;
@@ -1494,10 +1517,14 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     });
     var status = isFinal ? "Resultado final" : result === null ? "Cierre pendiente" : "Resultado provisional";
     var coverage = coveredDays + " de " + weekly.monthDays + " días cubiertos por liquidaciones de Uber.";
-    var gaps = [];
+    if (extraCovered.length) coverage += " " + extraCovered.length + " días confirmados sin actividad.";
+    var gaps = [], confirmable = [];
+    var workDates = new Set(state.data.jornadas.map(function (j) { return j.fecha; }));
+    var today = todayStr();
     for (var day = 1; day <= weekly.monthDays; day++) {
       var date = month + "-" + String(day).padStart(2, "0");
-      if (weekly.coveredDays.has(date)) continue;
+      if (weekly.coveredDays.has(date) || noActivity.has(date)) continue;
+      if (date < today && !workDates.has(date)) confirmable.push(date);
       var last = gaps[gaps.length - 1];
       if (last && last[1] === day - 1) last[1] = day;
       else gaps.push([day, day]);
@@ -1507,6 +1534,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     }).join(", ");
     var basis = "Carga las jornadas y liquidaciones del mes para calcular el cierre.";
     if (hasFullCoverage) basis = "Liquidaciones de Uber más ingresos externos, menos gastos registrados.";
+    if (isFinal && monthNoActivity.length) basis += " Incluye días confirmados sin actividad.";
     else if (hasReports && list.length) basis = "Usa las liquidaciones cargadas y los ingresos de jornadas que todavía no están cubiertas.";
     else if (hasReports) basis = "Resultado de las liquidaciones de Uber cargadas hasta ahora.";
     else if (list.length) basis = "Jornadas de Ruta Rentable menos gastos registrados. Las liquidaciones de Uber se incorporan al cargarlas.";
@@ -1518,7 +1546,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       activity: activity, days: days.size, list: list, weekly: weekly, expenses: expenses,
       hasReports: hasReports, hasFullCoverage: hasFullCoverage, uncoveredUber: uncoveredUber, extras: extras,
       status: status, result: result, grossIncome: grossIncome, resultRows: resultRows, incomeBridge: incomeBridge,
-      coverage: coverage, missingDays: missingDays, basis: basis, comparison: comparison, expenseRows: expenseRows
+      coverage: coverage, missingDays: missingDays, monthNoActivity: monthNoActivity, confirmable: confirmable, basis: basis, comparison: comparison, expenseRows: expenseRows
     };
   }
 
@@ -1660,6 +1688,49 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     };
   }
 
+  function renderNoActivity(m) {
+    if (!m.confirmable.length && !m.monthNoActivity.length) return "";
+    var controls = m.confirmable.length
+      ? '<form id="rr-no-activity"><div class="field"><label for="rr-idle-date">Fecha</label>' +
+        '<select id="rr-idle-date" required><option value="">Seleccionar día</option>' +
+          m.confirmable.map(function (date) {
+            return '<option value="' + date + '">' + fmtFecha(date) + '</option>';
+          }).join("") + '</select></div><button class="btn btn-secondary" type="submit">Confirmar sin actividad</button></form>'
+      : "";
+    return '<details id="rr-no-activity-panel" class="report-income-bridge"' +
+      (m.monthNoActivity.length ? " open" : "") + '><summary>Confirmar días sin actividad</summary>' +
+      '<p class="hint">Marca solo los días sin viajes ni ingresos, ajustes o retenciones de Uber.</p>' + controls +
+      m.monthNoActivity.map(function (date) {
+        return '<div class="detail-row"><span>' + fmtFecha(date) + '</span>' +
+          '<button type="button" class="btn btn-secondary" data-remove-idle="' + date +
+          '" aria-label="Quitar confirmación del ' + fmtFecha(date) + '">Quitar</button></div>';
+      }).join("") + '</details>';
+  }
+
+  function attachNoActivity(root, m) {
+    var panel = root.querySelector("#rr-no-activity-panel");
+    if (!panel) return;
+    var form = panel.querySelector("#rr-no-activity");
+    function update(dates) {
+      var next = Object.assign({}, state.data, { diasSinActividad: normalizeNoActivity(dates) });
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); }
+      catch (e) { toast("No se pudo guardar la confirmación."); return; }
+      state.data = next;
+      renderApp({ preserveScroll: true });
+    }
+    if (form) form.onsubmit = function (event) {
+      event.preventDefault();
+      var date = form.querySelector("#rr-idle-date").value;
+      if (m.confirmable.includes(date)) update((state.data.diasSinActividad || []).concat(date));
+    };
+    panel.querySelectorAll("[data-remove-idle]").forEach(function (button) {
+      button.onclick = function () {
+        var date = button.getAttribute("data-remove-idle");
+        update((state.data.diasSinActividad || []).filter(function (saved) { return saved !== date; }));
+      };
+    });
+  }
+
   function renderMonthly() {
     var m = monthlyReport(reportMonth);
     var w = m.weekly;
@@ -1676,8 +1747,8 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
           reportRows(m.incomeBridge) + '</details><p>' + m.coverage + '</p>') +
         '</section>' + renderReportPie(m) +
       '<section class="card"><h3>Ruta Rentable y Uber</h3><p class="hint">' + m.coverage + '</p>' +
-        (m.missingDays && m.hasReports ? '<p class="hint">Días sin liquidación aplicada: ' + m.missingDays + '</p>' : '') +
-        reportRows(m.comparison) +
+        (m.missingDays && m.hasReports ? '<p class="hint">Días por confirmar: ' + m.missingDays + '</p>' : '') +
+        reportRows(m.comparison) + renderNoActivity(m) +
         (!m.hasReports ? '<p class="hint">Sin liquidaciones utilizables para el mes.</p>' : '') +
         '<a class="report-link" href="#/config/uber">Ver o cargar liquidaciones en Ajustes</a></section>' +
       (m.hasReports ? '<section class="card"><h3>Liquidaciones cargadas</h3>' +
@@ -1694,7 +1765,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
         '<p class="hint">' + m.days + ' días trabajados · ' + fmtHoras(m.activity.horas) +
         ' · ' + fmtKm(m.activity.km) + '</p></section>' +
       (w.partial ? '<section class="card" id="report-splits"><h3>Semanas entre dos meses</h3>' +
-        '<p class="hint">' + w.estimated + ' estimadas · ' + w.manual + ' confirmadas · ' +
+        '<p class="hint">' + w.estimated + ' estimadas · ' + w.manual + ' manuales · ' + w.idle + ' por días sin actividad · ' +
         w.pending + ' pendientes de distribución.</p></section>' : '') +
       '<div id="report-warnings"></div>' +
       '<div class="report-actions"><button class="btn btn-secondary" id="rr-csv">Exportar CSV</button>' +
@@ -1705,6 +1776,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     var m = monthlyReport(reportMonth);
     var w = m.weekly;
     attachReportPie(root, m);
+    attachNoActivity(root, m);
     var showPie = root.querySelector("#rr-show-pie");
     var chart = root.querySelector("#report-pie-card");
     showPie.onclick = function () { chart.scrollIntoView({ block: "start" }); };
@@ -1730,14 +1802,15 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     root.querySelector("#rr-csv").onclick = function () {
       var rows = [["Concepto", "Valor"], ["Mes", reportMonth], [m.status, m.result], ["Base del cierre", m.basis]]
         .concat(m.resultRows, [["Origen de los ingresos", ""]], m.incomeBridge,
-          [["Cobertura de liquidaciones", m.coverage]], m.comparison,
+          [["Cobertura de liquidaciones", m.coverage],
+            ["Fechas confirmadas sin actividad", m.monthNoActivity.join(", ")]], m.comparison,
           [["Gastos de Ruta Rentable", ""]], m.expenseRows, [
             ["Total de gastos registrados", m.expenses], ["Días trabajados", m.days],
             ["Horas", m.activity.horas], ["Km", m.activity.km]
           ]);
       if (m.hasReports) rows = rows.concat([["Liquidaciones Uber", ""]], w.rows);
       rows.push(["Distribuciones pendientes", w.pending], ["Distribuciones estimadas", w.estimated],
-        ["Distribuciones manuales", w.manual]);
+        ["Distribuciones manuales", w.manual], ["Distribuciones por días sin actividad", w.idle]);
       var csv = "\uFEFF" + rows.map(function (row) {
         return row.map(function (value) {
           return '"' + String(value == null ? "" : value).replace(/"/g, '""') + '"';
@@ -1861,10 +1934,23 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
       location.hash = "#/mensual";
     };
   }
-  function weekSplit(w){
+  function weekSplit(w, noActivity){
     var first=w.inicio.slice(0,7),last=new Date(w.fin+"T12:00:00");last.setDate(last.getDate()-1);var second=localDateStr(last).slice(0,7);
     if(first===second)return {first:first,second:null,ratio:1,mode:"completa"};
     if(w.reparto && Number.isFinite(w.reparto.ratio) && w.reparto.ratio>=0 && w.reparto.ratio<=1)return {first:first,second:second,ratio:w.reparto.ratio,mode:"manual"};
+    var confirmed = noActivity || confirmedNoActivity();
+    var firstIdle = true, secondIdle = true;
+    var cursor = new Date(w.inicio + "T12:00:00");
+    for (var date = localDateStr(cursor); date < w.fin; date = localDateStr(cursor)) {
+      if (!confirmed.has(date)) {
+        if (date.startsWith(first + "-")) firstIdle = false;
+        else secondIdle = false;
+      }
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    if (firstIdle !== secondIdle) {
+      return { first: first, second: second, ratio: firstIdle ? 0 : 1, mode: "sin actividad" };
+    }
     var a=0,b=0,da=0,db=0;
     jornadasCerradas().filter(function(j){return j.fecha>=w.inicio&&j.fecha<w.fin;}).forEach(function(j){var n=Math.max(0,Number(j.ingresoUber)||0);if(j.fecha.slice(0,7)===first){a+=n;da++;}else{b+=n;db++;}});
     return {first:first,second:second,ratio:a+b>0&&da&&db?a/(a+b):null,mode:a+b>0&&da&&db?"estimada":"pendiente"};
@@ -1876,22 +1962,23 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     a.total=a.tarifa+a.otras+a.extra;b.total=w.total-a.total;
     return [a,b];
   }
-  function weeklySummary(month) {
+  function weeklySummary(month, noActivity) {
     var first = month + "-01";
     var next = new Date(first + "T12:00:00");
     next.setMonth(next.getMonth() + 1);
     var end = localDateStr(next);
     var monthDays = new Date(next.getFullYear(), next.getMonth(), 0).getDate();
     var coveredDays = new Set();
-    var sums = {}, partial = 0, pending = 0, manual = 0, estimated = 0;
+    var sums = {}, partial = 0, pending = 0, manual = 0, estimated = 0, idle = 0;
     weekFields.forEach(function (field) { sums[field[0]] = 0; });
     weeklyList().filter(function (w) { return w.inicio < end && w.fin > first; }).forEach(function (w) {
-      var split = weekSplit(w);
+      var split = weekSplit(w, noActivity);
       var values = w;
       if (split.second) {
         partial++;
         if (split.ratio === null) { pending++; return; }
         if (split.mode === "manual") manual++;
+        else if (split.mode === "sin actividad") idle++;
         else estimated++;
         values = splitValues(w, split.ratio)[month === split.first ? 0 : 1];
       }
@@ -1913,7 +2000,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     return {
       rows: rows, sums: sums, combined: combined, saldo: saldo, efectivo: efectivo,
       coveredDays: coveredDays, monthDays: monthDays, partial: partial,
-      pending: pending, manual: manual, estimated: estimated
+      pending: pending, manual: manual, estimated: estimated, idle: idle
     };
   }
   function attachSplitControls(box,month){
@@ -2042,7 +2129,7 @@ textarea { resize: vertical; min-height: 60px; font-family: inherit; }
     if (r.view === "mensual") attachMonthly(app);
 
     if (!opts.preserveScroll) window.scrollTo(0, 0);
-    if (r.view === "mensual" && r.param === "grafico") {
+    if (!opts.preserveScroll && r.view === "mensual" && r.param === "grafico") {
       app.querySelector("#report-pie-card").scrollIntoView({ block: "start" });
     }
   }
